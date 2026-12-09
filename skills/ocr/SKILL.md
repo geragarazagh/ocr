@@ -2,7 +2,7 @@
 name: ocr
 description: "Extracts text (or QR code payloads) from local image files offline using Apple Vision via ocr-cli. Use when running offline OCR on screenshots, scans, or images on a Mac with OCR installed, or customizing OCR."
 license: MIT
-compatibility: "macOS 13 or later (Apple Silicon) with OCR installed (brew install geragarazagh/tap/ocr or /Applications/OCR.app)."
+compatibility: "Apple silicon Mac with OCR installed (brew install geragarazagh/tap/ocr or /Applications/OCR.app)."
 ---
 
 # OCR

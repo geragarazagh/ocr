@@ -8,7 +8,7 @@ Screen text recognition for Mac. The text of any selected area of the screen is 
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/copied.webp"><img src="docs/copied-light.webp" width="830" alt="The same without the selection: the paragraph in TextEdit as OCR returned it"></picture>
 
-Apple silicon, macOS 13 or later.
+Apple silicon.
 
 ## Install
 
