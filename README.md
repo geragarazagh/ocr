@@ -2,7 +2,7 @@
 
 # OCR
 
-Screen text recognition for Mac. The text of any selected area of the screen is copied to the clipboard.
+Screen text recognition for Mac: the text of a selected area is copied to the clipboard.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/scene.webp"><img src="docs/scene-light.webp" width="830" alt="The first page of War and Peace (1937 edition) in Preview, French with Russian words inside, its opening paragraph selected; beside it OCR’s settings and a TextEdit with the text OCR returned"></picture>
 
