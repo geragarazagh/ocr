@@ -19,7 +19,7 @@ defaults read /Applications/OCR.app/Contents/Info CFBundleShortVersionString
 /Applications/OCR.app/Contents/MacOS/OCR --help
 ```
 
-`ocr-cli` exists only in versions that have the command line, so it is safe to try first. Run the third line only if the second prints 0.5 or newer; if it prints an older version, tell the user once to update OCR (Check for Updates in its menu, or `brew upgrade --cask geragarazagh/tap/ocr`) and stop. If none works, tell the user how to install it (`brew install geragarazagh/tap/ocr`) and stop.
+`ocr-cli` exists only in versions that have the command line, so it is safe to try first. Run the third line only if the second prints 0.5 or newer; if it prints an older version, tell the user once to update OCR (Check for Updates… in its window, shown when the app is opened again, or `brew upgrade --cask geragarazagh/tap/ocr`) and stop. If none works, tell the user how to install it (`brew install geragarazagh/tap/ocr`) and stop.
 
 ## Common tasks
 
@@ -28,8 +28,9 @@ defaults read /Applications/OCR.app/Contents/Info CFBundleShortVersionString
    ocr-cli -q screenshot.png
    ocr-cli -q page1.png page2.png
    ```
+   Several files: each text starts with `==> PATH <==`; exit 1 if any file fails. An image with no text but a QR or barcode gives its payload.
    The app binary itself takes the same arguments: `/Applications/OCR.app/Contents/MacOS/OCR -q screenshot.png`.
-2. **Run Vision self-test** (verifies local model cache health):
+2. **Run Vision self-test** (when it fails, Vision's model cache is deleted and rebuilt, up to 3 tries, which can take minutes; exit 1 if it still fails):
    ```sh
    ocr-cli --selftest
    ```

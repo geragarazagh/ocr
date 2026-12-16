@@ -16,6 +16,6 @@ Offline macOS screen & image text recognition (plus QR fallback) using Apple Vis
 
 ## Invariants
 
-- **Concurrency**: never allow more than 2 simultaneous Vision requests (`Gate`), or Swift's thread pool deadlocks on 4-core Macs.
+- **Concurrency**: at most 2 simultaneous Vision requests (`Gate`; a waiter is let in after 15 s in case a request has stalled), or Swift's thread pool deadlocks on 4-core Macs. macOS 13–14 run one at a time on `visionQueue`.
 - **Security**: `--file` / file CLI refuses to run when `answersForItself()` is true.
 - **Customizing locally**: edit recognition or tiling rules in `main.swift`, run `./build`, replace `/Applications/OCR.app`. Ad-hoc re-signing resets Screen Recording TCC approval.
