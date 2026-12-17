@@ -112,6 +112,14 @@ final class AppIconView: NSImageView {
     }
 }
 
+/// The shortcut stored under two keys, or the default; a stored value that is no key (hand-edited, damaged) gives the
+/// default too: registering it trapped at every launch.
+private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) -> Shortcut? {
+    guard d.object(forKey: key) != nil else { return nil }
+    let s = Shortcut(key: d.integer(forKey: key), mods: d.integer(forKey: mods))
+    return (0...0x7F).contains(s.key) && s.mods >= 0 && s.mods & ~(cmdKey | optionKey | controlKey | shiftKey) == 0 ? s : nil
+}
+
 @MainActor final class AppWindow: NSObject, NSWindowDelegate {
     let name: String
     let github: String
@@ -139,8 +147,8 @@ final class AppIconView: NSImageView {
         let id = Bundle.main.bundleIdentifier ?? ""
         login = SMAppService.agent(plistName: "\(id).login.plist")
         let d = UserDefaults.standard
-        shortcut = d.object(forKey: "key") == nil ? defaultShortcut : Shortcut(key: d.integer(forKey: "key"), mods: d.integer(forKey: "mods"))
-        cancelKey = d.object(forKey: "cancelKey") == nil ? defaultCancel : Shortcut(key: d.integer(forKey: "cancelKey"), mods: d.integer(forKey: "cancelMods"))
+        shortcut = storedShortcut(d, "key", "mods") ?? defaultShortcut
+        cancelKey = storedShortcut(d, "cancelKey", "cancelMods") ?? defaultCancel
         // Non-activating: it takes the keys even when macOS declines to bring a background app forward.
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 340, height: 306 + (defaultCancel == nil ? 0 : 34) + (extra?.frame.height ?? 0)), styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
