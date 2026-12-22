@@ -2,7 +2,7 @@
 // clipboard.
 // Apple parts only: /usr/sbin/screencapture for the selection, Vision for recognition.
 // No logs; the only network call is Sparkle's update check (updates.swift), which asks before installing anything.
-// The only things it keeps are the chosen hot key and Vision's model cache.
+// The only things it keeps are the chosen hot key, Vision's model cache and how Vision read the self-test's card here.
 //
 // Self-test / test on files (prints instead of copying; --file from a terminal only):
 //   OCR.app/Contents/MacOS/OCR --selftest
@@ -118,20 +118,24 @@ actor Gate {
     // Requests let in past the two by expire(): they took no slot, so their leave() gives none back. Without this
     // count every such entry added a slot for good (free rose to 3, 4, ... once they left) and the limit was lost.
     private var over = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: Int, c: CheckedContinuation<Void, Never>)] = []
+    private var last = 0
     func enter() async {
         if free > 0 { free -= 1; return }
         await withCheckedContinuation { c in
-            waiting.append(c)
-            Task { try? await Task.sleep(nanoseconds: 15_000_000_000); self.expire() }
+            last += 1
+            let id = last
+            waiting.append((id, c))
+            Task { try? await Task.sleep(nanoseconds: 15_000_000_000); self.expire(id) }
         }
     }
     func leave() {
         if over > 0 { over -= 1; return }
-        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
+        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().c.resume() }
     }
-    private func expire() {
-        if !waiting.isEmpty { over += 1; waiting.removeFirst().resume() }
+    // Its own waiter only: the timer of one let in long ago used to let in somebody else, past the two.
+    private func expire(_ id: Int) {
+        if let n = waiting.firstIndex(where: { $0.id == id }) { over += 1; waiting.remove(at: n).c.resume() }
     }
 }
 let gate = Gate()
@@ -148,13 +152,17 @@ func read(_ image: CGImage, language: String? = nil) async throws -> [Line] {
     let limit = visionLimit
     return try await withCheckedThrowingContinuation { (c: CheckedContinuation<[Line], Error>) in
         let once = Once()
-        Task.detached {
-            do { let lines = try await readNow(image, language: language); if once.first() { c.resume(returning: lines) } }
-            catch { if once.first() { c.resume(throwing: error) } }
+        // The clock starts when Vision does: the last tiles of a full 5K screen spent their time waiting for a turn, ran out
+        // and were left out of the text without a word.
+        let clock: @Sendable () -> Void = {
+            _ = Task.detached {
+                try? await Task.sleep(nanoseconds: limit * 1_000_000_000)
+                if once.first() { c.resume(throwing: VisionStalled()) }
+            }
         }
         Task.detached {
-            try? await Task.sleep(nanoseconds: limit * 1_000_000_000)
-            if once.first() { c.resume(throwing: VisionStalled()) }
+            do { let lines = try await readNow(image, language: language, started: clock); if once.first() { c.resume(returning: lines) } }
+            catch { if once.first() { c.resume(throwing: error) } }
         }
     }
 }
@@ -165,9 +173,10 @@ final class Once: @unchecked Sendable {
     func first() -> Bool { lock.lock(); defer { lock.unlock() }; defer { done = true }; return !done }
 }
 
-func readNow(_ image: CGImage, language: String?) async throws -> [Line] {
+func readNow(_ image: CGImage, language: String?, started: @escaping @Sendable () -> Void) async throws -> [Line] {
     if #available(macOS 15, *) {
         await gate.enter()
+        started()
         defer { Task { await gate.leave() } }
         var r = RecognizeTextRequest()
         r.recognitionLevel = .accurate
@@ -181,6 +190,7 @@ func readNow(_ image: CGImage, language: String?) async throws -> [Line] {
         }
     }
     return try await onVisionQueue {
+        started()
         let r = VNRecognizeTextRequest()
         r.recognitionLevel = .accurate
         r.usesLanguageCorrection = true
@@ -422,8 +432,9 @@ func recognizeBest(_ image: CGImage) async throws -> [String] {
     async let bigLines = readRetrying(big)
     async let plainLines = readRetrying(image)
     let (a, b) = try await (bigLines, plainLines)
-    if b.count > a.count && Double(alnum(b)) > Double(alnum(a)) * 1.15 { return b.map(\.text) }
-    return try await restoreForeign(try await withTiles(a, of: image), in: big)
+    // Whichever pass won, small lines and words in another script are looked for: the boxes are in parts of the picture.
+    let best = b.count > a.count && Double(alnum(b)) > Double(alnum(a)) * 1.15 ? b : a
+    return try await restoreForeign(try await withTiles(best, of: image), in: big)
 }
 
 func barcodes(_ image: CGImage) async -> [String] {
@@ -463,11 +474,12 @@ func fixWord(_ w: Substring) -> String {
 }
 
 // A one-letter Latin word before a Cyrillic one is a Cyrillic preposition ("request y гілці"). Lowercase
-// only: "Vitamin C для" keeps its Latin C.
+// only: "Vitamin C для" keeps its Latin C. And only letters that are such words (а, і, о, с, у): the x of «переменная x
+// равна» came out a Cyrillic х.
 func fixLoneLetters(_ line: String) -> String {
     var words = line.components(separatedBy: " ")
     for i in words.indices.dropLast() where words[i].count == 1 && words[i + 1].first.map(isCyr) == true {
-        if let c = words[i].first, c.isLowercase, let cyr = latinToCyr[c] { words[i] = String(cyr) }
+        if let c = words[i].first, "aiocy".contains(c), let cyr = latinToCyr[c] { words[i] = String(cyr) }
     }
     return words.joined(separator: " ")
 }
@@ -577,6 +589,13 @@ func captureSelection() async -> CGImage? {
     return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
 }
 
+/// A picture of somebody's screen left by a quit or a crash between the capture and its reading.
+func removeLeftCaptures() {
+    let dir = FileManager.default.temporaryDirectory
+    for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+    where f.lastPathComponent.hasPrefix("ocr-") && f.pathExtension == "png" { try? FileManager.default.removeItem(at: f) }
+}
+
 // MARK: app
 
 actor Engine {
@@ -593,9 +612,20 @@ actor Engine {
     }
 
     private func warmUpOnce() async {
+        // A bad compile differs from the next one. A card read the same wrong way by a freshly compiled model, or as it was at
+        // the last launch on this macOS, is how this Vision reads: macOS 27.3 leaves the Korean line out of eight scripts at
+        // 13 pt and reads it by itself, and the app compiled the model three times and warned at every launch (2026-12-22).
+        let d = UserDefaults.standard, macOS = ProcessInfo.processInfo.operatingSystemVersionString
+        var seen = d.string(forKey: "visionReads")
         for attempt in 1...3 {
             if let problem = await selfTest() {
-                failure = "Self-test failed (attempt \(attempt) of 3), model cache rebuilt.\n\(problem)"
+                let now = macOS + "\n" + problem
+                if now == seen && problem.contains(" lines, ") {   // read, not failed
+                    d.set(now, forKey: "visionReads")
+                    failure = nil; break
+                }
+                seen = now
+                failure = "Self-test failed (attempt \(attempt) of 3), model cache removed.\n\(problem)"
                 try? FileManager.default.removeItem(at: modelCache())
             } else {
                 failure = nil; break
@@ -605,9 +635,12 @@ actor Engine {
         visionLimit = 20
     }
 
-    func run() async -> Result<String, Error> {
+    /// nil: the person left the selection (Esc).
+    func run() async -> Result<String?, Error> {
+        // The crosshair first: choosing an area needs no model, and after an install the press waited half a minute for one,
+        // then opened the crosshair in the middle of something else.
+        guard let image = await captureSelection() else { return .success(nil) }
         if !ready { await warmUp() }
-        guard let image = await captureSelection() else { return .success("") }
         defer { ciContext.clearCaches() }
         do { return .success(try await textFor(image)) }
         catch {
@@ -624,9 +657,10 @@ struct Message: Error, CustomStringConvertible { let description: String }
     var window: AppWindow?
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        window = AppWindow(name: "OCR", github: "https://github.com/geragarazagh/ocr",
+        window = AppWindow(name: "OCR", github: "https://github.com/geragarazagh/ocr", does: L("Copy Text"),
                            defaultShortcut: Shortcut(key: kVK_ANSI_6, mods: cmdKey | optionKey)) { [weak self] in self?.pressed() }
         if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+        removeLeftCaptures()
         Task {
             await engine.warmUp()
             if let f = await engine.failure { report(L("OCR: self-test"), f) }
@@ -667,8 +701,10 @@ struct Message: Error, CustomStringConvertible { let description: String }
             // loop, started another capture and stacked alert on alert (stress matrix 2026-11-27, macOS 27: 3 s hangs).
             defer { busy = false }
             switch result {
-            case .success(let text) where text.isEmpty: break
-            case .success(let text):
+            case .success(nil): break
+            // No text in the area looked like a copy, and the old clipboard was pasted for it: macOS's own sound for «no».
+            case .success(let text?) where text.isEmpty: NSSound.beep()
+            case .success(let text?):
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setString(text, forType: .string)
