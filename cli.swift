@@ -36,6 +36,22 @@ private func ocrRunning() -> Bool {
     return NSRunningApplication.runningApplications(withBundleIdentifier: id).contains { $0.processIdentifier != getpid() }
 }
 
+/// The file's picture as it is looked at (a phone keeps an upright photo lying on its side with a note to turn it, and
+/// Vision read it lying), or every page of a TIFF, which is how scans come.
+private func pictures(_ path: String) -> [CGImage] {
+    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return [] }
+    let n = CGImageSourceGetType(src) as String? == "public.tiff" ? CGImageSourceGetCount(src) : 1
+    return (0..<n).compactMap { i in
+        let p = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any] ?? [:]
+        guard let o = p[kCGImagePropertyOrientation] as? Int, o > 1,
+              let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int else {
+            return CGImageSourceCreateImageAtIndex(src, i, nil)
+        }
+        return CGImageSourceCreateThumbnailAtIndex(src, i, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: max(w, h)] as CFDictionary)
+    }
+}
+
 // Terminal modes for testing (files and --selftest): never touch the clipboard.
 // The file modes act only for a caller that answers for itself (Pixlift's security pass 2026-11-14): started by another
 // program as an app, they would read pictures with OCR's own folder permissions and hand their text to that program.
@@ -45,15 +61,19 @@ private func runFiles(_ paths: [String], quiet: Bool) -> Never {
     var failed = false
     Task.detached {
         for (i, path) in paths.enumerated() {
-            guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-                  let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            let pages = pictures(path)
+            guard !pages.isEmpty else {
                 FileHandle.standardError.write(Data("unreadable: \(path)\n".utf8))
                 failed = true
                 continue
             }
             let t0 = Date()
             if paths.count > 1 { print((i > 0 ? "\n" : "") + "==> \(path) <==") }
-            do { print(try await textFor(img)) } catch {
+            do {
+                var texts: [String] = []
+                for img in pages { texts.append(try await textFor(img)) }
+                print(texts.joined(separator: "\n\n"))
+            } catch {
                 FileHandle.standardError.write(Data("error (\(path)): \(error)\n".utf8))
                 failed = true
             }
@@ -111,7 +131,7 @@ private func runFiles(_ paths: [String], quiet: Bool) -> Never {
         let running = ocrRunning()
         let screen = CGPreflightScreenCaptureAccess()
         if json { ocrJSON(["version": version, "running": running, "screenAccess": screen]) }
-        print("version: \(version)\nrunning: \(running ? "yes" : "no")\nscreenAccess: \(screen ? "yes" : "no")")
+        print("version: \(version)\nrunning: \(running ? "yes" : "no")\nscreenAccess: \(screen ? "yes" : "no") (this terminal's, not OCR's own)")
         exit(0)
     case "--file":
         if answersForItself() { ocrFail("--file works only from a terminal") }
