@@ -11,14 +11,14 @@ back indentation. So the first ideas are about the shape of the text, decided fr
 1. **A wrapped paragraph is copied as one paragraph** (`draft/paragraphs`). Line breaks the page put in go; the ones of a
    list, a poem, an address or code stay.
    - Helps: everyone who copies prose from a picture, a PDF or a video, at nearly every use.
-   - Costs: one new file, 150 lines; no control.
+   - Costs: one new file, about 130 lines; no control.
    - Could go wrong: a list in lower case that fills its width is joined; a balanced headline stays broken. In doubt
      the break stays. Scripts that count lines from `ocr-cli` see fewer.
 2. **Code and terminal text keep their columns** (`draft/code`). Indentation, aligned tables and blank lines come back
    wherever the font has one width.
    - Helps: people who copy code or terminal output from a video, a call or a screenshot, often several times a day;
      Python and YAML mean nothing without it.
-   - Costs: one new file, 130 lines; no control.
+   - Costs: one new file, about 105 lines; no control.
    - Could go wrong: it rests on how exactly Vision places single words, which has to be seen on a Mac. Where it isn't
      sure, the text comes as it does today.
 3. **A selection with no text says so** (`draft/no-text-sound`). The Mac's alert sound, so an old clipboard isn't pasted
