@@ -605,9 +605,10 @@ actor Engine {
         visionLimit = 20
     }
 
-    func run() async -> Result<String, Error> {
+    /// nil: the selection was left with Esc. An empty text: there was nothing to read in it.
+    func run() async -> Result<String?, Error> {
         if !ready { await warmUp() }
-        guard let image = await captureSelection() else { return .success("") }
+        guard let image = await captureSelection() else { return .success(nil) }
         defer { ciContext.clearCaches() }
         do { return .success(try await textFor(image)) }
         catch {
@@ -667,8 +668,11 @@ struct Message: Error, CustomStringConvertible { let description: String }
             // loop, started another capture and stacked alert on alert (stress matrix 2026-11-27, macOS 27: 3 s hangs).
             defer { busy = false }
             switch result {
-            case .success(let text) where text.isEmpty: break
-            case .success(let text):
+            case .success(nil): break
+            // Nothing was copied, and the clipboard still holds what it held: without a sign the next ⌘V pastes that, and
+            // it reads as OCR's mistake. The Mac's own alert sound, as anywhere a key does nothing.
+            case .success(let text?) where text.isEmpty: NSSound.beep()
+            case .success(let text?):
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setString(text, forType: .string)
