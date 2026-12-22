@@ -2,7 +2,7 @@
 // clipboard.
 // Apple parts only: /usr/sbin/screencapture for the selection, Vision for recognition.
 // No logs; the only network call is Sparkle's update check (updates.swift), which asks before installing anything.
-// The only things it keeps are the chosen hot key, Vision's model cache and how Vision read the self-test's card here.
+// The only things it keeps are the chosen hot key and Vision's model cache.
 //
 // Self-test / test on files (prints instead of copying; --file from a terminal only):
 //   OCR.app/Contents/MacOS/OCR --selftest
@@ -120,22 +120,33 @@ actor Gate {
     private var over = 0
     private var waiting: [(id: Int, c: CheckedContinuation<Void, Never>)] = []
     private var last = 0
+    private var moved = Date()   // when a request last came in or left: with none for 15 s Vision has stalled
     func enter() async {
-        if free > 0 { free -= 1; return }
+        if free > 0 { free -= 1; moved = Date(); return }
         await withCheckedContinuation { c in
             last += 1
             let id = last
             waiting.append((id, c))
-            Task { try? await Task.sleep(nanoseconds: 15_000_000_000); self.expire(id) }
+            Task {
+                // Counted from the last movement, not from its own arrival: a full 5K screen queues twelve tiles, and on a
+                // Mac that is only slow all of them used to be let in at once.
+                while let left = self.stillWaiting(id) { try? await Task.sleep(nanoseconds: UInt64(left * 1e9)) }
+            }
         }
     }
     func leave() {
+        moved = Date()
         if over > 0 { over -= 1; return }
         if waiting.isEmpty { free += 1 } else { waiting.removeFirst().c.resume() }
     }
-    // Its own waiter only: the timer of one let in long ago used to let in somebody else, past the two.
-    private func expire(_ id: Int) {
-        if let n = waiting.firstIndex(where: { $0.id == id }) { over += 1; waiting.remove(at: n).c.resume() }
+    /// Seconds until this waiter is let in past the two, nil when it is in. Its own timer lets in it alone.
+    private func stillWaiting(_ id: Int) -> Double? {
+        guard let n = waiting.firstIndex(where: { $0.id == id }) else { return nil }
+        let left = 15 - Date().timeIntervalSince(moved)
+        if left > 0 { return left }
+        moved = Date()
+        over += 1; waiting.remove(at: n).c.resume()
+        return nil
     }
 }
 let gate = Gate()
@@ -398,7 +409,7 @@ func withTiles(_ lines: [Line], of image: CGImage) async throws -> [Line] {
                 guard let c = image.cropping(to: t) else { return (i, []) }
                 let map = { (b: CGRect) in CGRect(x: (t.minX + b.minX * t.width) / CGFloat(w), y: 1 - (t.minY + (1 - b.minY) * t.height) / CGFloat(h),
                                                   width: b.width * t.width / CGFloat(w), height: b.height * t.height / CGFloat(h)) }
-                let inTile = (try? await read(upscaled(c, 1.5))) ?? []
+                let inTile = (try? await readRetrying(upscaled(c, 1.5))) ?? []
                 return (i, inTile.map { l in Line(text: l.text, box: map(l.box), boxOf: { l.boxOf($0).map(map) }) })
             }
         }
@@ -534,20 +545,27 @@ func distance(_ a: [Character], _ b: [Character]) -> Int {
 }
 
 // Lines for the self-test, one for each model; a model this system's Vision lacks is left out.
-let cardText: String = {
+// Four to a card: macOS 27.3 leaves the Korean line out of eight scripts on one card at 13 pt, and reads it with three
+// others. That is this Vision and no bad compile, but the app compiled the model three times and warned at every launch
+// (2026-12-22).
+let cardTexts: [String] = {
     let scripts = Set(visionLanguages().compactMap { $0.split(separator: "-").dropFirst().first.map(String.init) })
     let others = [("Jpan", "今日は天気がとても良いので公園を散歩しました。"), ("Kore", "오늘 날씨가 정말 좋아서 공원을 산책했습니다."),
                   ("Thai", "วันนี้อากาศดีมาก เราจึงไปเดินเล่นในสวน"), ("Arab", "الطقس جميل جدا اليوم لذلك ذهبنا إلى الحديقة."),
                   ("Deva", "आज मौसम बहुत अच्छा है इसलिए हम घूमने गए।")]
     return (["Ещё вчера съёмка шла по плану, жёлтый свет.", "Їжак ґречно просив у бджоли ще трохи меду.",
-             "The quick brown fox jumps over the lazy dog."] + others.filter { scripts.contains($0.0) }.map(\.1)).joined(separator: "\n")
+             "The quick brown fox jumps over the lazy dog."] + others.filter { scripts.contains($0.0) }.map(\.1)).chunks(of: 4).map { $0.joined(separator: "\n") }
 }()
+
+extension Array {
+    func chunks(of n: Int) -> [[Element]] { stride(from: 0, to: count, by: n).map { Array(self[$0..<Swift.min($0 + n, count)]) } }
+}
 
 // Returns nil when Vision reads the card right, else a description of what went wrong.
 func selfTest() async -> String? {
     // Two ordinary sizes. A card of small text on a whole empty screen was tried too: Vision itself misreads
     // it on macOS 13 and 15 (measured), so it warned at every launch about nothing.
-    let cases = [(cardText, card(cardText, points: 13)), (cardText, card(cardText, points: 20))]
+    let cases = [13.0, 20.0].flatMap { points in cardTexts.map { ($0, card($0, points: points)) } }
     for (n, (text, img)) in cases.enumerated() {
         let want = Array(text.replacingOccurrences(of: "\n", with: " "))
         let count = text.split(separator: "\n").count
@@ -593,7 +611,8 @@ func captureSelection() async -> CGImage? {
 func removeLeftCaptures() {
     let dir = FileManager.default.temporaryDirectory
     for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-    where f.lastPathComponent.hasPrefix("ocr-") && f.pathExtension == "png" { try? FileManager.default.removeItem(at: f) }
+    where f.pathExtension == "png" && f.lastPathComponent.hasPrefix("ocr-")
+        && UUID(uuidString: String(f.deletingPathExtension().lastPathComponent.dropFirst(4))) != nil { try? FileManager.default.removeItem(at: f) }
 }
 
 // MARK: app
@@ -612,19 +631,8 @@ actor Engine {
     }
 
     private func warmUpOnce() async {
-        // A bad compile differs from the next one. A card read the same wrong way by a freshly compiled model, or as it was at
-        // the last launch on this macOS, is how this Vision reads: macOS 27.3 leaves the Korean line out of eight scripts at
-        // 13 pt and reads it by itself, and the app compiled the model three times and warned at every launch (2026-12-22).
-        let d = UserDefaults.standard, macOS = ProcessInfo.processInfo.operatingSystemVersionString
-        var seen = d.string(forKey: "visionReads")
         for attempt in 1...3 {
             if let problem = await selfTest() {
-                let now = macOS + "\n" + problem
-                if now == seen && problem.contains(" lines, ") {   // read, not failed
-                    d.set(now, forKey: "visionReads")
-                    failure = nil; break
-                }
-                seen = now
                 failure = "Self-test failed (attempt \(attempt) of 3), model cache removed.\n\(problem)"
                 try? FileManager.default.removeItem(at: modelCache())
             } else {
@@ -663,6 +671,7 @@ struct Message: Error, CustomStringConvertible { let description: String }
         removeLeftCaptures()
         Task {
             await engine.warmUp()
+            while busy { try? await Task.sleep(nanoseconds: 300_000_000) }   // not over a selection under way
             if let f = await engine.failure { report(L("OCR: self-test"), f) }
         }
     }

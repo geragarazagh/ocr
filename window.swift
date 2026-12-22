@@ -406,9 +406,10 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
             status.stringValue = L("Needs ⌘, ⌥ or ⌃")
             return
         }
-        // A key of every app's own menu, pressed to leave the window or out of habit: taken, it would be gone from every app.
-        if mods == cmdKey && [kVK_ANSI_Q, kVK_ANSI_W, kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_Z, kVK_ANSI_A, kVK_ANSI_S,
-                              kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_F, kVK_ANSI_T, kVK_ANSI_H, kVK_ANSI_M].contains(key) {
+        // Told by the letter the layout puts there (on a Cyrillic one, its Latin twin), as menus are.
+        let letter = mods == cmdKey ? keyName(key).uppercased() : ""
+        if letter == "W" || letter == "Q" { return cancelRecording() }   // pressed to leave
+        if ["C", "V", "X", "Z", "A", "S", "N", "O", "P", "F", "T", "H", "M", ","].contains(letter) {   // every app's own menu: taken, gone from every app
             status.stringValue = L("This shortcut can’t be used")
             return
         }

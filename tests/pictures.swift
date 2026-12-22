@@ -32,3 +32,22 @@ func draw(text: String?, qrShade: CGFloat, to name: String) {
 draw(text: "Run this in Terminal:\nbrew install geragarazagh/tap/ocr", qrShade: 250 / 255, to: "mixed.png")
 draw(text: nil, qrShade: 250 / 255, to: "faint.png")
 draw(text: nil, qrShade: 0, to: "solid.png")
+
+// upright.jpg: a page as a phone keeps it, lying on its side with a note to turn it. pages.tiff: a scan of two pages.
+func page(_ text: String) -> CGImage {
+    let c = CGContext(data: nil, width: 1200, height: 400, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    c.setFillColor(.white); c.fill(CGRect(x: 0, y: 0, width: 1200, height: 400))
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+    NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 60), .foregroundColor: NSColor.black]).draw(at: NSPoint(x: 60, y: 150))
+    return c.makeImage()!
+}
+func write(_ name: String, _ type: String, _ images: [CGImage], _ note: [CFString: Any] = [:]) {
+    let d = CGImageDestinationCreateWithURL(dir.appendingPathComponent(name) as CFURL, type as CFString, images.count, nil)!
+    images.forEach { CGImageDestinationAddImage(d, $0, note as CFDictionary) }
+    CGImageDestinationFinalize(d)
+}
+let side = CGContext(data: nil, width: 400, height: 1200, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+side.translateBy(x: 400, y: 0); side.rotate(by: .pi / 2)
+side.draw(page("An upright photo"), in: CGRect(x: 0, y: 0, width: 1200, height: 400))
+write("upright.jpg", "public.jpeg", [side.makeImage()!], [kCGImagePropertyOrientation: 6])
+write("pages.tiff", "public.tiff", [page("Page one"), page("Page two")])

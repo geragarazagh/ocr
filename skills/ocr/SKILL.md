@@ -28,7 +28,7 @@ defaults read /Applications/OCR.app/Contents/Info CFBundleShortVersionString
    ocr-cli -q screenshot.png
    ocr-cli -q page1.png page2.png
    ```
-   Several files: each text starts with `==> PATH <==`; exit 1 if any file fails. An image with no text but a QR or barcode gives its payload.
+   Several files: each text starts with `==> PATH <==`; exit 1 if any file fails. An image with no text but a QR or barcode gives its payload. A TIFF gives all its pages, a blank line between them.
    The app binary itself takes the same arguments: `/Applications/OCR.app/Contents/MacOS/OCR -q screenshot.png`.
 2. **Run Vision self-test** (when it fails, Vision's model cache is deleted and rebuilt, up to 3 tries, which can take minutes; exit 1 if it still fails):
    ```sh
@@ -38,6 +38,7 @@ defaults read /Applications/OCR.app/Contents/Info CFBundleShortVersionString
    ```sh
    ocr-cli status --json
    ```
+   `screenAccess` is this terminal's Screen Recording grant, not OCR's own.
 
 ## Rebuilding from source
 

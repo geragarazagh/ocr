@@ -38,10 +38,16 @@ private func ocrRunning() -> Bool {
 
 /// The file's picture as it is looked at (a phone keeps an upright photo lying on its side with a note to turn it, and
 /// Vision read it lying), or every page of a TIFF, which is how scans come.
-private func pictures(_ path: String) -> [CGImage] {
+private func pictures(_ path: String) -> [CGImage?] {
     guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return [] }
     let n = CGImageSourceGetType(src) as String? == "public.tiff" ? CGImageSourceGetCount(src) : 1
-    return (0..<n).compactMap { i in
+    func width(_ i: Int) -> Int { (CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any])?[kCGImagePropertyPixelWidth] as? Int ?? 0 }
+    // Two pictures, one twice as wide: the same one for a plain and a Retina screen, not two pages.
+    if n == 2, width(0) == 2 * width(1) || width(1) == 2 * width(0) { return [picture(src, width(0) > width(1) ? 0 : 1)] }
+    return (0..<n).map { picture(src, $0) }
+}
+
+private func picture(_ src: CGImageSource, _ i: Int) -> CGImage? {
         let p = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any] ?? [:]
         guard let o = p[kCGImagePropertyOrientation] as? Int, o > 1,
               let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int else {
@@ -49,7 +55,6 @@ private func pictures(_ path: String) -> [CGImage] {
         }
         return CGImageSourceCreateThumbnailAtIndex(src, i, [kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: max(w, h)] as CFDictionary)
-    }
 }
 
 // Terminal modes for testing (files and --selftest): never touch the clipboard.
@@ -62,20 +67,25 @@ private func runFiles(_ paths: [String], quiet: Bool) -> Never {
     Task.detached {
         for (i, path) in paths.enumerated() {
             let pages = pictures(path)
-            guard !pages.isEmpty else {
+            guard pages.contains(where: { $0 != nil }) else {
                 FileHandle.standardError.write(Data("unreadable: \(path)\n".utf8))
                 failed = true
                 continue
             }
             let t0 = Date()
             if paths.count > 1 { print((i > 0 ? "\n" : "") + "==> \(path) <==") }
-            do {
-                var texts: [String] = []
-                for img in pages { texts.append(try await textFor(img)) }
-                print(texts.joined(separator: "\n\n"))
-            } catch {
-                FileHandle.standardError.write(Data("error (\(path)): \(error)\n".utf8))
-                failed = true
+            for (n, img) in pages.enumerated() {   // each page as it is read: one bad page does not take the others with it
+                if n > 0 { print() }
+                let what = pages.count > 1 ? "\(path), page \(n + 1)" : path
+                guard let img else {
+                    FileHandle.standardError.write(Data("unreadable: \(what)\n".utf8))
+                    failed = true
+                    continue
+                }
+                do { print(try await textFor(img)) } catch {
+                    FileHandle.standardError.write(Data("error (\(what)): \(error)\n".utf8))
+                    failed = true
+                }
             }
             if !quiet {
                 FileHandle.standardError.write(Data(String(format: "%@ %.2fs\n", path, Date().timeIntervalSince(t0)).utf8))
