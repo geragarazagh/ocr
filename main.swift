@@ -417,13 +417,15 @@ func readRetrying(_ image: CGImage) async throws -> [Line] {
     do { return try await read(image) } catch { return try await read(image) }
 }
 
-func recognizeBest(_ image: CGImage) async throws -> [String] {
+func recognizeBest(_ image: CGImage) async throws -> [Line] {
     let big = upscaled(image, 1.5)
     async let bigLines = readRetrying(big)
     async let plainLines = readRetrying(image)
     let (a, b) = try await (bigLines, plainLines)
-    if b.count > a.count && Double(alnum(b)) > Double(alnum(a)) * 1.15 { return b.map(\.text) }
-    return try await restoreForeign(try await withTiles(a, of: image), in: big)
+    if b.count > a.count && Double(alnum(b)) > Double(alnum(a)) * 1.15 { return b }
+    var lines = try await withTiles(a, of: image)
+    for (n, text) in try await restoreForeign(lines, in: big).enumerated() { lines[n].text = text }
+    return lines
 }
 
 func barcodes(_ image: CGImage) async -> [String] {
@@ -489,7 +491,10 @@ func clean(_ line: String) -> String {
 // contrast decodes, and its payload used to replace the text).
 func textFor(_ image: CGImage) async throws -> String {
     async let codes = barcodes(image)
-    let text = try await recognizeBest(image).map(clean).joined(separator: "\n")
+    let w = CGFloat(image.width), h = CGFloat(image.height)
+    let text = paragraphs(try await recognizeBest(image).map {
+        PlacedLine(text: clean($0.text), box: CGRect(x: $0.box.minX * w, y: (1 - $0.box.maxY) * h, width: $0.box.width * w, height: $0.box.height * h))
+    })
     let qr = await codes
     if qr.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
     return qr.joined(separator: "\n")
@@ -540,7 +545,7 @@ func selfTest() async -> String? {
         let want = Array(text.replacingOccurrences(of: "\n", with: " "))
         let count = text.split(separator: "\n").count
         do {
-            let got = try await recognizeBest(img)
+            let got = try await recognizeBest(img).map(\.text)
             let text = Array(got.joined(separator: " "))
             let errors = distance(want, text)
             if got.count != count || errors > want.count / 20 {
