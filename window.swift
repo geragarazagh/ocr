@@ -123,6 +123,7 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
 @MainActor final class AppWindow: NSObject, NSWindowDelegate {
     let name: String
     let github: String
+    let does: String?
     let login: SMAppService
     var shortcut: Shortcut
     var hotKey: EventHotKeyRef?
@@ -140,8 +141,10 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
     // 2026-11-27). The window lives as long as the app, so it is never removed.
     private var keyMonitor: Any?
 
-    init(name: String, github: String, defaultShortcut: Shortcut, defaultCancel: Shortcut? = nil, extra: NSView? = nil, release: (() -> Void)? = nil, action: @escaping () -> Void) {
+    /// `does`: what the shortcut does, its row's label, as System Settings names its own shortcuts.
+    init(name: String, github: String, does: String? = nil, defaultShortcut: Shortcut, defaultCancel: Shortcut? = nil, extra: NSView? = nil, release: (() -> Void)? = nil, action: @escaping () -> Void) {
         self.extra = extra
+        self.does = does
         self.name = name
         self.github = github
         let id = Bundle.main.bundleIdentifier ?? ""
@@ -222,10 +225,11 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
             button.setButtonType(.pushOnPushOff)
             button.target = self; button.action = action
             button.refusesFirstResponder = true
+            button.setAccessibilityHelp(label)   // VoiceOver reads the keys, then what they do
             v.addSubview(button)
         }
         // With a second key the first one needs its own name: «Сочетание клавиш» beside «Отмена записи» said nothing.
-        keyRow(cancelKey != nil ? L("Recording") : L("Shortcut"), keyButton, 106 + top, #selector(keyButtonClicked))
+        keyRow(cancelKey != nil ? L("Recording") : does ?? L("Shortcut"), keyButton, 106 + top, #selector(keyButtonClicked))
         if cancelKey != nil { keyRow(L("Cancel Recording"), cancelButton, 106 + up, #selector(cancelButtonClicked)) }
 
         status.font = .systemFont(ofSize: 11)
@@ -240,6 +244,8 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
         loginSwitch.frame.origin = NSPoint(x: W - M - loginSwitch.frame.width + 5, y: 58 + up)   // the switch draws 5 pt inside its frame
         loginSwitch.target = self; loginSwitch.action = #selector(loginChanged)
         loginSwitch.refusesFirstResponder = true
+        loginSwitch.setAccessibilityLabel(L("Open at Login"))
+        loginSwitch.isEnabled = false   // until macOS has said how it stands (refreshLogin)
         v.addSubview(loginSwitch)
 
         var x = M
@@ -287,13 +293,17 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
     /// `status` is a synchronous XPC call to smd: on the main thread it held the window up to 7.7 s in a test machine
     /// each time it showed or became key (stress matrix 2026-11-27; the same fault in HoldQ, STT and Retyper). Asked off
     /// the main thread, the switch set after.
+    /// An answer older than the person's click is dropped.
     func refreshLogin() {
+        loginAsked += 1
+        let mine = loginAsked
         let plist = "\(Bundle.main.bundleIdentifier ?? "").login.plist"   // the same agent as `login`, made where it is asked
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let on = SMAppService.agent(plistName: plist).status == .enabled
-            DispatchQueue.main.async { self?.loginSwitch.state = on ? .on : .off }
+            DispatchQueue.main.async { if let self, mine == self.loginAsked { self.loginSwitch.state = on ? .on : .off; self.loginSwitch.isEnabled = true } }
         }
     }
+    private var loginAsked = 0
     func windowDidResignKey(_ n: Notification) { cancelRecording() }
     func windowWillClose(_ n: Notification) { cancelRecording() }
 
@@ -302,16 +312,20 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
     }
 
     @objc func loginChanged() {
+        loginAsked += 1
         do {
             if loginSwitch.state == .on {
-                if login.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() } else { try login.register() }
+                if login.status != .requiresApproval { try login.register() }
             } else {
                 try login.unregister()
             }
         } catch {
             report("\(name): \(L("Open at Login"))", "\(error)")
         }
-        loginSwitch.state = login.status == .enabled ? .on : .off
+        let now = login.status
+        loginSwitch.state = now == .enabled ? .on : .off
+        // Switched off by the person in System Settings before: only there it goes on again.
+        if now == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 
     // MARK: hot key
@@ -390,6 +404,12 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
         // A plain letter or Shift + letter would stop typing that letter everywhere. F-keys type nothing.
         if mods & (cmdKey | optionKey | controlKey) == 0 && functionKeys[key] == nil && !(recordingCancel && key == kVK_Escape) {
             status.stringValue = L("Needs ⌘, ⌥ or ⌃")
+            return
+        }
+        // A key of every app's own menu, pressed to leave the window or out of habit: taken, it would be gone from every app.
+        if mods == cmdKey && [kVK_ANSI_Q, kVK_ANSI_W, kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_Z, kVK_ANSI_A, kVK_ANSI_S,
+                              kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_F, kVK_ANSI_T, kVK_ANSI_H, kVK_ANSI_M].contains(key) {
+            status.stringValue = L("This shortcut can’t be used")
             return
         }
         if recordingCancel {
