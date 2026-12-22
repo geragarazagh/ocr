@@ -417,13 +417,15 @@ func readRetrying(_ image: CGImage) async throws -> [Line] {
     do { return try await read(image) } catch { return try await read(image) }
 }
 
-func recognizeBest(_ image: CGImage) async throws -> [String] {
+func recognizeBest(_ image: CGImage) async throws -> [Line] {
     let big = upscaled(image, 1.5)
     async let bigLines = readRetrying(big)
     async let plainLines = readRetrying(image)
     let (a, b) = try await (bigLines, plainLines)
-    if b.count > a.count && Double(alnum(b)) > Double(alnum(a)) * 1.15 { return b.map(\.text) }
-    return try await restoreForeign(try await withTiles(a, of: image), in: big)
+    if b.count > a.count && Double(alnum(b)) > Double(alnum(a)) * 1.15 { return b }
+    var lines = try await withTiles(a, of: image)
+    for (n, text) in try await restoreForeign(lines, in: big).enumerated() { lines[n].text = text }
+    return lines
 }
 
 func barcodes(_ image: CGImage) async -> [String] {
@@ -484,12 +486,29 @@ func clean(_ line: String) -> String {
     return out.trimmingCharacters(in: .whitespaces)
 }
 
+/// A line's words, cleaned, with their places in the picture. The places are asked of Vision's own reading: where a word
+/// of another script was put back (restoreForeign), the text is no longer that, and such a line is left to inColumns as one
+/// word, which refuses it by its letters.
+func placedWords(_ line: Line, in image: CGImage) -> [PlacedWord] {
+    let w = CGFloat(image.width), h = CGFloat(image.height)
+    func placed(_ text: String, _ b: CGRect) -> PlacedWord {
+        PlacedWord(text: text, box: CGRect(x: b.minX * w, y: (1 - b.maxY) * h, width: b.width * w, height: b.height * h))
+    }
+    if line.text.contains(where: isForeign) { return [placed(line.text, line.box)] }
+    // Cleaning changes letters, never the number of words; should it ever, Vision's own words stay.
+    let read = words(of: line), cleaned = clean(line.text).split(whereSeparator: \.isWhitespace).map(String.init)
+    return read.enumerated().map { n, word in
+        placed(cleaned.count == read.count ? cleaned[n] : word.text, word.box ?? .zero)
+    }
+}
+
 // Text the person can see wins: a barcode's payload is copied only when the area holds no text, so a faint QR code
 // inside a selected passage can't swap what they meant to copy (Pixlift's security pass 2026-11-14: a QR at 2 %
 // contrast decodes, and its payload used to replace the text).
 func textFor(_ image: CGImage) async throws -> String {
     async let codes = barcodes(image)
-    let text = try await recognizeBest(image).map(clean).joined(separator: "\n")
+    let lines = try await recognizeBest(image)
+    let text = inColumns(lines.map { placedWords($0, in: image) }) ?? lines.map { clean($0.text) }.joined(separator: "\n")
     let qr = await codes
     if qr.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
     return qr.joined(separator: "\n")
@@ -540,7 +559,7 @@ func selfTest() async -> String? {
         let want = Array(text.replacingOccurrences(of: "\n", with: " "))
         let count = text.split(separator: "\n").count
         do {
-            let got = try await recognizeBest(img)
+            let got = try await recognizeBest(img).map(\.text)
             let text = Array(got.joined(separator: " "))
             let errors = distance(want, text)
             if got.count != count || errors > want.count / 20 {

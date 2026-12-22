@@ -36,7 +36,7 @@ done
 # An explicit minimum: 13 because below it Vision has no Cyrillic and no language detection. By default swiftc targets this Mac's macOS version, and every older system
 # refuses to launch the result. Apple silicon only: Intel can't be tested on a Mac without Rosetta.
 swiftc -O -target arm64-apple-macos$min -F vendor -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-  -o "$app/Contents/MacOS/OCR" main.swift cli.swift window.swift updates.swift
+  -o "$app/Contents/MacOS/OCR" main.swift columns.swift cli.swift window.swift updates.swift
 
 # App icon, Apple's way since 2026-11-09: an Icon Composer document (the picture from icon.swift, the plate is the
 # system's own fill) compiled by Xcode's actool into Assets.car, which macOS 26+ shows light, dark, clear or tinted with
