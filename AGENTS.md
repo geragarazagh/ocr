@@ -6,6 +6,7 @@ Offline macOS screen & image text recognition (plus QR fallback) using Apple Vis
 
 - `main.swift` — Vision recognition (`RecognizeTextRequest` on macOS 15+, legacy `VNRecognizeTextRequest` on 13–14), mixed-script second pass, large-image tiling (>2000 × 1300 px), `Gate` concurrency cap (≤2), barcode/QR fallback, warm-up self-test, `answersForItself()`.
 - `columns.swift` — puts indentation, aligned columns and blank lines back into text set in a font of one width; pure, tested without Vision by `tests/columns/main.swift` (command in its head).
+- `paragraphs.swift` — joins the lines of a wrapped paragraph and leaves breaks made on purpose; pure, tested without Vision by `tests/paragraphs/main.swift` (command in its head).
 - `cli.swift` — `ocr-cli` (`[-q] FILE...`, `--file`, `--selftest`, `status`, `--version`, `--help`).
 - `window.swift` — shared 340 pt fixed settings window, Carbon hot-key recorder, Open at Login helper.
 - `updates.swift` — Sparkle 2.10.1 updater.

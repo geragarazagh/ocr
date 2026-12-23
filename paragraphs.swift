@@ -1,0 +1,129 @@
+// A paragraph wrapped by a page or a window comes back as one paragraph: the line breaks its layout put in go, the ones
+// its author put in stay (a list, a poem, code, an address, the end of a paragraph).
+//
+// The two are told apart the way they came about. A line is wrapped where the next word no longer fitted; a break with
+// room left for that word was made on purpose. So the first word of every next line is measured against the room at the
+// end of the line above. The longest line of a list has no room either, so the block as a whole must also read as
+// prose: long lines, most breaks full, most next lines going on in lower case. In doubt the break stays, as before.
+
+import Foundation
+
+/// A line and its place in the picture, in pixels from the top left.
+struct PlacedLine {
+    var text: String
+    var box: CGRect
+}
+
+private func isRTL(_ c: Character) -> Bool { c.unicodeScalars.contains { (0x590...0x8FF).contains($0.value) || (0xFB1D...0xFEFC).contains($0.value) } }
+/// Chinese, Japanese, Thai, Lao, Khmer, Burmese: written without spaces between words.
+private func isSpaceless(_ c: Character) -> Bool {
+    c.unicodeScalars.contains { (0x2E80...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value) || (0xF900...0xFAFF).contains($0.value)
+        || (0xFF00...0xFFEF).contains($0.value) || (0x0E00...0x0EFF).contains($0.value) || (0x1000...0x109F).contains($0.value) || (0x1780...0x17FF).contains($0.value) }
+}
+
+/// «-», «•», «1.», «a)»: the line starts an item, whatever stands above it.
+private func isItem(_ s: String) -> Bool {
+    s.range(of: #"^([-–—•·▪◦*+✓☐]\s|(\d{1,3}|\p{L})[.)]\s)"#, options: .regularExpression) != nil
+}
+
+private func isCode(_ s: String) -> Bool {
+    if let last = s.last, ";{}\\".contains(last) { return true }
+    return s.filter { "{}[];=<>_$\\|&*".contains($0) }.count * 25 >= max(s.count, 1)
+}
+
+/// How the text goes on after the break: in lower case or a script without case, or not (a capital, a digit, a sign).
+private func goesOn(_ s: String) -> Bool {
+    guard let c = s.first(where: { !"«„“”\"'(‘".contains($0) }) else { return false }
+    return c.isLetter && !c.isUppercase
+}
+
+/// Words that keep their hyphen when a line ends on it; any other hyphen between two small letters at the end of a full
+/// line was put there by the page.
+private let hyphenAfter: Set<String> = ["well", "self", "non", "half", "ex", "all", "so", "по", "кое", "из", "во", "будь", "казна"]
+private let hyphenBefore: Set<String> = ["то", "либо", "нибудь", "небудь", "ка", "за", "під", "под", "таки", "like", "based", "free", "in", "up", "to", "of", "the"]
+
+private func joined(_ a: String, _ b: String) -> String {
+    guard let last = a.last, let first = b.first else { return a + b }
+    if last == "\u{AD}" || last == "¬" { return a.dropLast() + b }
+    if last == "-" || last == "‐" {
+        let left = a.dropLast()
+        guard let before = left.last, before.isLetter else { return a + " " + b }   // a dash after a space
+        let l = left.reversed().prefix { $0.isLetter }.reversed().map(String.init).joined().lowercased()
+        let r = b.prefix { $0.isLetter }.lowercased()
+        let page = before.isLowercase && first.isLowercase && l.count > 1 && r.count > 1 && !hyphenAfter.contains(l) && !hyphenBefore.contains(r)
+        return (page ? String(left) : a) + b
+    }
+    return isSpaceless(last) && isSpaceless(first) ? a + b : a + " " + b
+}
+
+/// The lines as text, one paragraph to a line. `lines` come in reading order.
+func paragraphs(_ given: [PlacedLine]) -> String {
+    let lines = given.filter { !$0.text.isEmpty }
+    guard lines.count > 1 else { return given.map(\.text).joined(separator: "\n") }
+    // Right to left is the same thing in a mirror.
+    let letters = lines.flatMap(\.text).filter(\.isLetter)
+    let mirrored = letters.filter(isRTL).count * 2 > letters.count
+    let boxes = lines.map { mirrored ? CGRect(x: -$0.box.maxX, y: $0.box.minY, width: $0.box.width, height: $0.box.height) : $0.box }
+
+    var out = lines[0].text
+    var from = 0
+    while from < lines.count {
+        var to = from
+        while to + 1 < lines.count, follows(boxes[to], boxes[to + 1]) { to += 1 }
+        let join = breaks(Array(lines[from...to]), Array(boxes[from...to]))
+        for i in from..<to { out = join[i - from] ? glued(out, lines[i + 1].text) : out + "\n" + lines[i + 1].text }
+        if to + 1 < lines.count { out += "\n" + lines[to + 1].text }
+        from = to + 1
+    }
+    return out
+}
+
+/// Only the last line of what is written so far takes part, so a long text isn't walked through at every line.
+private func glued(_ out: String, _ next: String) -> String {
+    let at = out.lastIndex(of: "\n").map { out.index(after: $0) } ?? out.startIndex
+    return out[..<at] + joined(String(out[at...]), next)
+}
+
+/// Does b stand right under a, in the same column and about the same size?
+private func follows(_ a: CGRect, _ b: CGRect) -> Bool {
+    let h = max(a.height, b.height), step = b.midY - a.midY
+    return min(a.height, b.height) > h * 0.6 && step > h * 0.6 && step < h * 2.8
+        && abs(a.minX - b.minX) < h * 5 && min(a.maxX, b.maxX) - max(a.minX, b.minX) > min(a.width, b.width) / 2
+}
+
+/// For every line but the last of one block: was the break after it made by the layout?
+private func breaks(_ lines: [PlacedLine], _ boxes: [CGRect]) -> [Bool] {
+    let n = lines.count - 1
+    var join = [Bool](repeating: false, count: max(n, 0))
+    guard n > 0 else { return join }
+    let texts = lines.map(\.text)
+    let spaceless = texts.joined().filter(isSpaceless).count * 2 > texts.joined().filter(\.isLetter).count
+    guard texts.map(\.count).max()! >= (spaceless ? 14 : 28), texts.filter(isCode).count * 3 < texts.count else { return join }
+
+    let right = boxes.map(\.maxX).max()!
+    let steps = (0..<n).map { boxes[$0 + 1].midY - boxes[$0].midY }
+    let step = steps.sorted()[n / 2 - (n % 2 == 0 ? 1 : 0)]   // the lower middle one: the gaps between paragraphs are the larger
+    var plain = 0, full = 0, on = 0, start = 0
+    for i in 0..<n {
+        let a = boxes[i], b = boxes[i + 1], h = max(a.height, b.height), shift = b.minX - a.minX
+        // A new paragraph says so itself: an item's mark, a gap, an indented first line.
+        let said = isItem(texts[i + 1]) || steps[i] > step * 1.35
+            || shift > h * 0.8 && !(i == start && isItem(texts[i]))   // an item's second line hangs under its text
+            || shift < -h * 0.8 && !(i == start && !isItem(texts[i]))   // only a first line may stand further in
+        if said { start = i + 1; continue }
+        plain += 1
+        let next = texts[i + 1]
+        let word = next.first.map(isSpaceless) == true ? 1 : next.prefix { !$0.isWhitespace }.count + 1
+        let wide = b.width / CGFloat(max(next.count, 1)) * CGFloat(word) * 1.1
+        let long = spaceless || texts[i].split(separator: " ").count >= 3
+        guard long, right - a.maxX < wide else { start = i + 1; continue }
+        full += 1
+        if goesOn(next) { on += 1 }
+        join[i] = true
+    }
+    // The longest line has no room at its end whatever made it end, so it is no witness; of two lines it is the only one,
+    // and then the way the second goes on decides.
+    let widest = boxes.firstIndex { $0.maxX == right }!
+    let mute = widest < n && join[widest] ? 1 : 0
+    return (full - mute) * 3 >= (plain - mute) * 2 && on * 2 >= full ? join : [Bool](repeating: false, count: n)
+}
