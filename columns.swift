@@ -54,6 +54,17 @@ func inColumns(_ given: [PlacedPiece], ink: () -> Ink?) -> String? {
     let pieces = given.map { p in
         PlacedPiece(text: p.text.contains { $0.isASCII && $0.isLetter } ? String(p.text.map { "ー一".contains($0) ? "-" : $0 }) : p.text, box: p.box)
     }.filter { !$0.text.isEmpty }
+    /// The zero of such fonts has a stroke through it, and Vision reads ø (Menlo, 27.3): beside a digit or with no letter
+    /// beside it, it is the zero.
+    func zeros(_ row: String) -> String {
+        guard row.contains("ø") || row.contains("Ø") else { return row }
+        var c = Array(row)
+        for i in c.indices where "øØ".contains(c[i]) {
+            let beside = [i - 1, i + 1].filter(c.indices.contains).map { c[$0] }
+            if beside.contains(where: \.isNumber) || !beside.contains(where: \.isLetter) { c[i] = "0" }
+        }
+        return String(c)
+    }
     // Chinese, Japanese and Korean characters take two cells, Arabic or Thai none that can be counted.
     guard !pieces.contains(where: { $0.box.width <= 0 || $0.text.unicodeScalars.contains { $0.properties.isAlphabetic && $0.value >= 0x530 && !(0x1E00...0x1FFF).contains($0.value) } }) else { return nil }
     // About the width of a character: Vision's lines, unlike its words, are measured.
@@ -100,7 +111,7 @@ func inColumns(_ given: [PlacedPiece], ink: () -> Ink?) -> String? {
     var out = ""
     for n in lines.indices {
         if n > 0 { out += String(repeating: "\n", count: Int(min(max(((lines[n].y - lines[n - 1].y) / step).rounded(), 1), 4))) }
-        out += laid(lines[n].text, lines[n].pieces, in: cells[n], from: left, at: { ($0 - origin) / cell })
+        out += zeros(laid(lines[n].text, lines[n].pieces, in: cells[n], from: left, at: { ($0 - origin) / cell }))
     }
     return out
 }
