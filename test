@@ -24,5 +24,11 @@ r=$($b --file $tmp/solid.png 2>/dev/null); [ "$r" = $payload ] && s=ok || s=no; 
 r=$($b --file $tmp/upright.jpg 2>/dev/null); [ "$r" = "An upright photo" ] && s=ok || s=no; check $s "a photo lying on its side ($r)"
 r=$($b --file $tmp/pages.tiff 2>/dev/null); [ "$r" = $'Page one\n\nPage two' ] && s=ok || s=no; check $s "a TIFF of two pages (${r//$'\n'/ / })"
 
+r=$($b --file $tmp/code.png 2>/dev/null)
+[ "$r" = $'def total(items):\n    count = 0\n    for item in items:\n        if item.price is None:\n            continue\n        count += item.price\n\n    return count' ] && s=ok || s=no; check $s "code keeps its indentation"
+r=$($b --file $tmp/table.png 2>/dev/null)
+[[ $r = $'NAME          READY   STATUS    AGE\nweb-front     1/1     Running   12d\nworker-mail   0/1     Pending   3m' ]] && s=ok || s=no; check $s "a terminal's table keeps its columns"
+r=$($b --file $tmp/prose.png 2>/dev/null); [ "$r" = "The owls take notes, disagree about the method and finally ask the fox to do it all over again, more slowly this time." ] && s=ok || s=no; check $s "a wrapped paragraph is one line ($r)"
+
 [ $failures = 0 ] || { echo "$failures failed"; exit 1; }
 echo Done

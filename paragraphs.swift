@@ -6,6 +6,7 @@
 // end of the line above. The longest line of a list has no room either, so the block as a whole must also read as
 // prose: long lines, most breaks full, most next lines going on in lower case. In doubt the break stays, as before.
 
+import CoreGraphics
 import Foundation
 
 /// A line and its place in the picture, in pixels from the top left.
@@ -69,7 +70,7 @@ func paragraphs(_ given: [PlacedLine]) -> String {
     var from = 0
     while from < lines.count {
         var to = from
-        while to + 1 < lines.count, follows(boxes[to], boxes[to + 1]) { to += 1 }
+        while to + 1 < lines.count, follows(boxes[to], boxes[to + 1], alike: alike(lines[to], lines[to + 1])) { to += 1 }
         let join = breaks(Array(lines[from...to]), Array(boxes[from...to]))
         for i in from..<to { out = join[i - from] ? glued(out, lines[i + 1].text) : out + "\n" + lines[i + 1].text }
         if to + 1 < lines.count { out += "\n" + lines[to + 1].text }
@@ -84,10 +85,17 @@ private func glued(_ out: String, _ next: String) -> String {
     return out[..<at] + joined(String(out[at...]), next)
 }
 
+/// Letters of the same size, told by their width: a last short word without tall letters has a box half as high as the
+/// line above, which Vision draws around a slightly slanted one (22 and 42 px, 2026-12-23).
+private func alike(_ a: PlacedLine, _ b: PlacedLine) -> Bool {
+    let x = a.box.width / CGFloat(max(a.text.count, 1)), y = b.box.width / CGFloat(max(b.text.count, 1))
+    return min(x, y) > max(x, y) * 0.75
+}
+
 /// Does b stand right under a, in the same column and about the same size?
-private func follows(_ a: CGRect, _ b: CGRect) -> Bool {
+private func follows(_ a: CGRect, _ b: CGRect, alike: Bool) -> Bool {
     let h = max(a.height, b.height), step = b.midY - a.midY
-    return min(a.height, b.height) > h * 0.6 && step > h * 0.6 && step < h * 2.8
+    return min(a.height, b.height) > h * (alike ? 0.45 : 0.6) && step > h * 0.6 && step < h * 2.8
         && abs(a.minX - b.minX) < h * 5 && min(a.maxX, b.maxX) - max(a.minX, b.minX) > min(a.width, b.width) / 2
 }
 

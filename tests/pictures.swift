@@ -51,3 +51,18 @@ side.translateBy(x: 400, y: 0); side.rotate(by: .pi / 2)
 side.draw(page("An upright photo"), in: CGRect(x: 0, y: 0, width: 1200, height: 400))
 write("upright.jpg", "public.jpeg", [side.makeImage()!], [kCGImagePropertyOrientation: 6])
 write("pages.tiff", "public.tiff", [page("Page one"), page("Page two")])
+
+// code.png and table.png: a font of one width, whose columns must come back; prose.png: a wrapped paragraph.
+func typed(_ name: String, _ text: String, _ font: NSFont, width: CGFloat = 1600) {
+    let a = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.black])
+    let r = a.boundingRect(with: NSSize(width: width, height: 4000), options: .usesLineFragmentOrigin)
+    let c = CGContext(data: nil, width: Int(width) + 80, height: Int(r.height) + 80, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    c.setFillColor(.white); c.fill(CGRect(x: 0, y: 0, width: c.width, height: c.height))
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+    a.draw(with: CGRect(x: 40, y: 40, width: width, height: r.height), options: .usesLineFragmentOrigin)
+    write(name, "public.png", [c.makeImage()!])
+}
+let menlo = NSFont(name: "Menlo", size: 26)!
+typed("code.png", "def total(items):\n    count = 0\n    for item in items:\n        if item.price is None:\n            continue\n        count += item.price\n\n    return count", menlo)
+typed("table.png", "NAME          READY   STATUS    AGE\nweb-front     1/1     Running   12d\nworker-mail   0/1     Pending   3m", menlo)
+typed("prose.png", "The owls take notes, disagree about the method and finally ask the fox to do it all over again, more slowly this time.", NSFont.systemFont(ofSize: 30), width: 700)

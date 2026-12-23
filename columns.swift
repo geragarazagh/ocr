@@ -1,105 +1,164 @@
 // Code and terminal text keep their columns: the indentation, the spaces inside an aligned table, the blank lines.
 // Vision gives words without the empty space around them, so Python comes out flat and `ls -l` in a heap. In a font whose
-// characters are all one width the space can be counted, because every word stands a whole number of characters from the
-// left edge. That is also how such a font is known here: nothing asks what the text is, only whether it fits the grid.
-// Text in any other font doesn't, and is copied as before.
+// characters are all one width the space can be counted, because every character stands in a cell of one grid.
+//
+// The grid is looked for in the picture itself. Vision's boxes of single words are reckoned, not measured (off by up to
+// half a character, 2026-12-23, macOS 27.3), and by them code and prose look alike. The ink does not: between two cells
+// there is a gap on every line at once. On 30 pictures in five such fonts 81-100 % of the cell borders were free of ink,
+// on 25 in ordinary fonts at most 40 %. Text off the grid is copied as before.
 
+import CoreGraphics
 import Foundation
 
-/// A word and its place in the picture, in pixels from the top left.
-struct PlacedWord {
+/// One of Vision's lines and its place in the picture, in pixels from the top left. A row with a wide gap comes as several.
+struct PlacedPiece {
     var text: String
     var box: CGRect
 }
 
-/// The text with its columns, or nil when the picture isn't set in a font of one width (or too little of it to tell).
-/// `lines` are Vision's: a row with a wide gap in it comes as several.
-func inColumns(_ lines: [[PlacedWord]]) -> String? {
-    let pieces = lines.filter { !$0.isEmpty }, words = pieces.flatMap { $0 }
-    // Chinese, Japanese and Korean characters take two columns and Arabic or Thai none that can be counted.
-    guard !words.contains(where: { $0.box.width <= 0 || $0.text.unicodeScalars.contains { $0.properties.isAlphabetic && $0.value >= 0x530 && !(0x1E00...0x1FFF).contains($0.value) } }) else { return nil }
-    guard let m = characterWidth(pieces) else { return nil }
+/// Where the picture is not its background: a byte for every pixel, 1 is ink.
+struct Ink {
+    let width: Int, height: Int
+    private(set) var on: [UInt8]
 
-    // A word's middle and not its left edge: a thin letter stands in the middle of its cell, with room on either side.
-    func start(_ w: PlacedWord) -> CGFloat { w.box.midX / m - CGFloat(w.text.count) / 2 }
-    let heights = pieces.map { $0.map(\.box.height).max()! }.sorted(), high = heights[heights.count / 2]
-    func middle(_ p: [PlacedWord]) -> CGFloat { p.map(\.box.midY).reduce(0, +) / CGFloat(p.count) }
-
-    var rows: [(y: CGFloat, words: [PlacedWord])] = []
-    for p in pieces.sorted(by: { middle($0) < middle($1) }) {
-        if let last = rows.last, middle(p) - last.y < high * 0.5 { rows[rows.count - 1].words += p } else { rows.append((middle(p), p)) }
+    init?(_ image: CGImage) {
+        width = image.width; height = image.height
+        on = [UInt8](repeating: 0, count: width * height)
+        let w = width, h = height
+        let drawn = on.withUnsafeMutableBytes { p -> Bool in
+            guard let c = CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+        var shades = [Int](repeating: 0, count: 256)
+        for v in on { shades[Int(v)] += 1 }
+        let ground = shades.firstIndex(of: shades.max()!)!
+        for i in on.indices { on[i] = abs(Int(on[i]) - ground) > 50 ? 1 : 0 }
     }
-    guard rows.count > 1 else { return nil }
-    for n in rows.indices { rows[n].words.sort { $0.box.minX < $1.box.minX } }
-    let starts: [CGFloat] = rows.map { start($0.words[0]) }, least = starts.min()!
-    let edge = starts.filter { $0 < least + 0.4 }, left = edge.reduce(0, +) / CGFloat(edge.count)
-    let steps: [CGFloat] = rows.indices.dropFirst().map { rows[$0].y - rows[$0 - 1].y }.sorted()
+
+    /// For every pixel column: is there ink between the two heights?
+    func columns(from top: Int, to bottom: Int) -> [Bool] {
+        var out = [Bool](repeating: false, count: width)
+        for y in max(top, 0)..<max(min(bottom, height), max(top, 0)) {
+            for x in 0..<width where on[y * width + x] != 0 { out[x] = true }
+        }
+        return out
+    }
+}
+
+/// The text with its columns, or nil when the picture isn't set in a font of one width (or too little of it to tell).
+func inColumns(_ given: [PlacedPiece], ink: () -> Ink?) -> String? {
+    // Vision reads the dashes of `ls -l` as the Japanese ー or the Chinese 一 (one); next to Latin letters they are dashes.
+    let pieces = given.map { p in
+        PlacedPiece(text: p.text.contains { $0.isASCII && $0.isLetter } ? String(p.text.map { "ー一".contains($0) ? "-" : $0 }) : p.text, box: p.box)
+    }.filter { !$0.text.isEmpty }
+    // Chinese, Japanese and Korean characters take two cells, Arabic or Thai none that can be counted.
+    guard !pieces.contains(where: { $0.box.width <= 0 || $0.text.unicodeScalars.contains { $0.properties.isAlphabetic && $0.value >= 0x530 && !(0x1E00...0x1FFF).contains($0.value) } }) else { return nil }
+    // About the width of a character: Vision's lines, unlike its words, are measured.
+    let widths = pieces.filter { $0.text.count >= 5 }.map { (each: $0.box.width / (CGFloat($0.text.count) - 0.2), n: $0.text.count) }.sorted { $0.each < $1.each }
+    let all = widths.map(\.n).reduce(0, +)
+    guard all >= 20 else { return nil }
+    var seen = 0
+    let about = widths.first { seen += $0.n; return seen * 2 >= all }!.each
+
+    var rows: [(y: CGFloat, pieces: [PlacedPiece])] = []
+    for p in pieces.sorted(by: { $0.box.midY < $1.box.midY }) {
+        if let last = rows.last, p.box.midY - last.y < about * 0.8 { rows[rows.count - 1].pieces.append(p) } else { rows.append((p.box.midY, [p])) }
+    }
+    guard rows.count > 1, about > 4, let ink = ink() else { return nil }
+
+    // The ink of every row, kept to where Vision saw text: a border or a cursor beside it is none.
+    var lines: [(ink: [Bool], from: Int, to: Int, y: CGFloat, text: [Character], pieces: [PlacedPiece])] = []
+    for r in rows {
+        let y = r.pieces.map(\.box.midY).reduce(0, +) / CGFloat(r.pieces.count), sorted = r.pieces.sorted { $0.box.minX < $1.box.minX }
+        var line = ink.columns(from: Int(y - about * 0.85), to: Int(y + about * 0.85))
+        let near = sorted.map { ($0.box.minX - about * 0.6)...($0.box.maxX + about * 0.6) }
+        for x in line.indices where line[x] && !near.contains(where: { $0.contains(CGFloat(x)) }) { line[x] = false }
+        guard let from = line.firstIndex(of: true), let to = line.lastIndex(of: true) else { return nil }
+        lines.append((line, from, to + 1, y, sorted.flatMap { Array($0.text.filter { !$0.isWhitespace }) }, sorted))
+    }
+    guard let grid = grid(lines.prefix(60).map { ($0.ink, $0.from, $0.to) }, about: about) else { return nil }
+    let cell = grid.cell, origin = grid.origin
+
+    // Which cells of a row hold a character.
+    func filled(_ n: Int) -> [Int] {
+        let l = lines[n], first = Int(((CGFloat(l.from) - origin) / cell).rounded(.down)), last = Int(((CGFloat(l.to) - origin) / cell).rounded(.down))
+        return (first...max(first, last)).filter { k in
+            // Not the cell's very edges: a wide letter may lean over its border.
+            let a = Int(origin + CGFloat(k) * cell + cell * 0.15), b = Int(origin + CGFloat(k + 1) * cell - cell * 0.15)
+            return (max(a, 0)...max(a, b, 0)).contains { $0 < l.ink.count && l.ink[$0] }
+        }
+    }
+    let cells = lines.indices.map(filled)
+    guard cells.allSatisfy({ !$0.isEmpty }) else { return nil }
+    let left = cells.map { $0[0] }.min()!
+    let steps = lines.indices.dropFirst().map { lines[$0].y - lines[$0 - 1].y }.sorted()
     let step = steps[steps.count / 4]   // blank lines only make a step larger
 
-    let ink = rows.map { $0.words[0].box.minX }.min()!
-
     var out = ""
-    for (n, row) in rows.enumerated() {
-        if n > 0 {
-            let down = ((row.y - rows[n - 1].y) / step).rounded()
-            out += String(repeating: "\n", count: Int(min(max(down, 1), 4)))
-        }
-        // A line whose ink begins where the leftmost one does isn't indented, whatever its first word's length says.
-        let indent = row.words[0].box.minX - ink < m * 0.6 ? 0 : (starts[n] - left).rounded()
-        out += String(repeating: " ", count: Int(max(indent, 0))) + row.words[0].text
-        for (before, w) in zip(row.words, row.words.dropFirst()) {
-            // One space is what stands between words; more only where the gap is clearly wider, since a character Vision
-            // missed or made up moves a word by half a column.
-            let gap = start(w) - start(before) - CGFloat(before.text.count)
-            out += String(repeating: " ", count: gap < 1.6 ? 1 : Int(gap.rounded())) + w.text
-        }
+    for n in lines.indices {
+        if n > 0 { out += String(repeating: "\n", count: Int(min(max(((lines[n].y - lines[n - 1].y) / step).rounded(), 1), 4))) }
+        out += laid(lines[n].text, lines[n].pieces, in: cells[n], from: left, at: { ($0 - origin) / cell })
     }
     return out
 }
 
-/// The width of one character if all have the same, else nil. Two things must hold: words are as wide as they are long,
-/// and words far along a line stand on the grid that its first word begins.
-private func characterWidth(_ pieces: [[PlacedWord]]) -> CGFloat? {
-    // The ink stops short of the cell at both ends, by about a sixth of a character together.
-    let long: [PlacedWord] = pieces.joined().filter { $0.text.count >= 5 }
-    let sizes: [CGFloat] = long.map { (w: PlacedWord) -> CGFloat in w.box.width / (CGFloat(w.text.count) - 0.16) }.sorted()
-    guard sizes.count >= 4 else { return nil }
-    let middle = sizes[sizes.count / 2]
-    let alike = sizes.filter { (s: CGFloat) -> Bool in abs(s - middle) <= middle * 0.08 }.count
-    guard alike * 100 >= sizes.count * 80 else { return nil }
+/// One row: every character into its cell when there are as many of them; else Vision's words, each run of filled cells one;
+/// else Vision's own text, begun at the right cell.
+private func laid(_ characters: [Character], _ pieces: [PlacedPiece], in cells: [Int], from left: Int, at: (CGFloat) -> CGFloat) -> String {
+    func space(_ n: Int) -> String { String(repeating: " ", count: max(n, 0)) }
+    if characters.count == cells.count {
+        var out = "", next = left
+        for (c, k) in zip(characters, cells) { out += space(k - next) + String(c); next = k + 1 }
+        return out
+    }
+    let words = pieces.flatMap { $0.text.split(whereSeparator: \.isWhitespace).map(String.init) }
+    var runs: [(from: Int, to: Int)] = []
+    for k in cells { if let last = runs.last, last.to == k { runs[runs.count - 1].to = k + 1 } else { runs.append((k, k + 1)) } }
+    if words.count == runs.count {
+        var out = space(runs[0].from - left) + words[0]
+        // The gap as it is in the picture, so a character Vision missed or made up does not move the words after it more
+        // than itself.
+        for n in words.indices.dropFirst() { out += space(max(runs[n].from - runs[n - 1].to, 1)) + words[n] }
+        return out
+    }
+    var out = space(cells[0] - left) + pieces[0].text
+    for (a, b) in zip(pieces, pieces.dropFirst()) { out += space(max(Int((at(b.box.minX) - at(a.box.maxX)).rounded()), 1)) + b.text }
+    return out
+}
 
-    // How far each word's middle is from its line's first, in pixels, and how much of that is the words' own half lengths.
-    var far: [(px: CGFloat, half: CGFloat)] = []
-    for p in pieces {
-        for w in p.dropFirst() where w.box.midX - p[0].box.midX > middle * 8 {
-            far.append((w.box.midX - p[0].box.midX, CGFloat(w.text.count - p[0].text.count) / 2))
+/// The grid all rows stand on: the width of a cell and where one begins. Every width near `about` is tried at every
+/// place; the best has the most borders between two cells free of ink. Nil when even the best has too few.
+private func grid(_ rows: [(ink: [Bool], from: Int, to: Int)], about: CGFloat) -> (cell: CGFloat, origin: CGFloat)? {
+    func free(_ cell: CGFloat, _ origin: CGFloat) -> (share: CGFloat, of: Int) {
+        var free = 0, all = 0
+        for r in rows {
+            var k = ((CGFloat(r.from) + cell * 0.3 - origin) / cell).rounded(.up)
+            while true {
+                let x = Int((origin + k * cell).rounded())
+                if CGFloat(x) > CGFloat(r.to) - cell * 0.3 || x >= r.ink.count { break }
+                if x >= 0 { all += 1; if !r.ink[x] { free += 1 } }
+                k += 1
+            }
+        }
+        return (all == 0 ? 0 : CGFloat(free) / CGFloat(all), all)
+    }
+    var best: (share: CGFloat, cell: CGFloat, origin: CGFloat) = (0, about, 0)
+    func look(_ cells: StrideThrough<CGFloat>, _ origins: (CGFloat) -> StrideTo<CGFloat>) {
+        for c in cells {
+            for o in origins(c) {
+                let f = free(c, o)
+                if f.of >= 20, f.share > best.share { best = (f.share, c, o) }
+            }
         }
     }
-    guard far.count >= 5 else { return nil }
-    var best: (off: CGFloat, on: Int, m: CGFloat) = (.infinity, 0, middle)
-    for n in -20...20 {
-        let m = middle * (1 + CGFloat(n) * 0.002)
-        var sum: CGFloat = 0, on = 0
-        for f in far {
-            let c = f.px / m - f.half, off = abs(c - c.rounded())
-            sum += off
-            if off <= 0.3 { on += 1 }
-        }
-        if on > best.on || on == best.on && sum < best.off { best = (sum, on, m) }
-    }
-    guard best.on * 100 >= far.count * 85 else { return nil }
-    // The steps above are coarse: the width that puts all the words nearest to their columns, the far ones telling most.
-    var above: CGFloat = 0, below: CGFloat = 0
-    for f in far {
-        let c = f.px / best.m - f.half
-        guard abs(c - c.rounded()) <= 0.3 else { continue }
-        let k = c.rounded() + f.half
-        above += f.px * k; below += k * k
-    }
-    guard below > 0 else { return nil }
-    let m = above / below
-    // A few words can stand on some grid by chance; then their own widths, measured by it, are off by more than the ink's
-    // half a character.
-    let whole = long.filter { (w: PlacedWord) -> Bool in abs(w.box.width / m - (CGFloat(w.text.count) - 0.2)) <= 0.5 }.count
-    return whole * 100 >= long.count * 90 ? m : nil
+    look(stride(from: about * 0.9, through: about * 1.07, by: 0.04)) { stride(from: 0, to: $0, by: 1) }
+    guard best.share >= 0.7 else { return nil }
+    let (c, o) = (best.cell, best.origin)
+    look(stride(from: c - 0.04, through: c + 0.04, by: 0.01)) { _ in stride(from: o - 1, to: o + 1.1, by: 0.25) }
+    // Many places can be equally free: the middle of them, so that a cell's own characters stand in its middle.
+    let as1 = stride(from: best.origin - best.cell / 3, through: best.origin + best.cell / 3, by: 0.25).filter { free(best.cell, $0).share >= best.share - 0.001 }
+    return (best.cell, as1.isEmpty ? best.origin : as1.reduce(0, +) / CGFloat(as1.count))
 }

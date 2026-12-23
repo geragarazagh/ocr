@@ -509,31 +509,15 @@ func clean(_ line: String) -> String {
     return out.trimmingCharacters(in: .whitespaces)
 }
 
-/// A line's words, cleaned, with their places in the picture. The places are asked of Vision's own reading: where a word
-/// of another script was put back (restoreForeign), the text is no longer that, and such a line is left to inColumns as one
-/// word, which refuses it by its letters.
-func placedWords(_ line: Line, in image: CGImage) -> [PlacedWord] {
-    let w = CGFloat(image.width), h = CGFloat(image.height)
-    func placed(_ text: String, _ b: CGRect) -> PlacedWord {
-        PlacedWord(text: text, box: CGRect(x: b.minX * w, y: (1 - b.maxY) * h, width: b.width * w, height: b.height * h))
-    }
-    if line.text.contains(where: isForeign) { return [placed(line.text, line.box)] }
-    // Cleaning changes letters, never the number of words; should it ever, Vision's own words stay.
-    let read = words(of: line), cleaned = clean(line.text).split(whereSeparator: \.isWhitespace).map(String.init)
-    return read.enumerated().map { n, word in
-        placed(cleaned.count == read.count ? cleaned[n] : word.text, word.box ?? .zero)
-    }
-}
-
 // Text the person can see wins: a barcode's payload is copied only when the area holds no text, so a faint QR code
 // inside a selected passage can't swap what they meant to copy (Pixlift's security pass 2026-11-14: a QR at 2 %
 // contrast decodes, and its payload used to replace the text).
 func textFor(_ image: CGImage) async throws -> String {
     async let codes = barcodes(image)
     let lines = try await recognizeBest(image), w = CGFloat(image.width), h = CGFloat(image.height)
-    let text = inColumns(lines.map { placedWords($0, in: image) }) ?? paragraphs(lines.map {
-        PlacedLine(text: clean($0.text), box: CGRect(x: $0.box.minX * w, y: (1 - $0.box.maxY) * h, width: $0.box.width * w, height: $0.box.height * h))
-    })
+    func place(_ b: CGRect) -> CGRect { CGRect(x: b.minX * w, y: (1 - b.maxY) * h, width: b.width * w, height: b.height * h) }
+    let text = inColumns(lines.map { PlacedPiece(text: clean($0.text), box: place($0.box)) }, ink: { Ink(image) })
+        ?? paragraphs(lines.map { PlacedLine(text: clean($0.text), box: place($0.box)) })
     let qr = await codes
     if qr.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
     return qr.joined(separator: "\n")
