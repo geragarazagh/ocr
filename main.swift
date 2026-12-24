@@ -25,7 +25,8 @@
 // - .fast recognition has no Cyrillic ("CKa4aki yepe3"), so there is no .fast fallback.
 // - usesLanguageCorrection must stay on: off, Russian turns into noise.
 // - 1.5x upscaling gave the fewest errors (code braces, small text); a 1x pass runs too
-//   and wins only if it found clearly more, as insurance against dropped lines.
+//   and wins only if it found clearly more, as insurance against dropped lines; lines that only the
+//   other pass saw are added to the winner's.
 
 import AppKit
 import Carbon.HIToolbox
@@ -39,6 +40,8 @@ struct Line {
     var text: String
     var box: CGRect
     var boxOf: (Range<String.Index>) -> CGRect?
+    /// Vision's own word for it: 0.3 is what it says of an icon read as letters.
+    var sure = true
 }
 
 func alnum(_ lines: [Line]) -> Int {
@@ -197,7 +200,7 @@ func readNow(_ image: CGImage, language: String?, started: @escaping @Sendable (
         if let language { r.recognitionLanguages = [Locale.Language(identifier: language)] }
         return try await r.perform(on: image).compactMap { o in
             guard let t = o.topCandidates(1).first else { return nil }
-            return Line(text: t.string, box: o.boundingBox.cgRect, boxOf: { t.boundingBox(for: $0)?.boundingBox.cgRect })
+            return Line(text: t.string, box: o.boundingBox.cgRect, boxOf: { t.boundingBox(for: $0)?.boundingBox.cgRect }, sure: t.confidence >= 0.5)
         }
     }
     return try await onVisionQueue {
@@ -211,7 +214,7 @@ func readNow(_ image: CGImage, language: String?, started: @escaping @Sendable (
         try VNImageRequestHandler(cgImage: image).perform([r])
         return (r.results ?? []).compactMap { o in
             guard let t = o.topCandidates(1).first else { return nil }
-            return Line(text: t.string, box: o.boundingBox, boxOf: { (try? t.boundingBox(for: $0))?.boundingBox })
+            return Line(text: t.string, box: o.boundingBox, boxOf: { (try? t.boundingBox(for: $0))?.boundingBox }, sure: t.confidence >= 0.5)
         }
     }
 }
@@ -433,7 +436,16 @@ func adding(_ found: [Line], to lines: [Line], longerWins: Bool) -> [Line] {
             let above = out.lastIndex { $0.box.midY > l.box.midY && $0.box.minX < l.box.maxX && l.box.minX < $0.box.maxX }
             // With none above, over the nearest below: the first number of a column of them stood before the whole text.
             let below = out.firstIndex { $0.box.midY < l.box.midY && $0.box.minX < l.box.maxX && l.box.minX < $0.box.maxX }
-            let at = above.map { $0 + 1 } ?? below ?? out.firstIndex { $0.box.midY < l.box.midY } ?? out.count
+            var at = above.map { $0 + 1 } ?? below ?? out.firstIndex { $0.box.midY < l.box.midY } ?? out.count
+            // Read row by row (a contents page), a line goes among its own row: behind the whole row above it, before the whole row below.
+            func beside(_ n: Int, _ o: CGRect) -> Bool { abs(out[n].box.midY - o.midY) < min(out[n].box.height, o.height) / 2 }
+            if let above {
+                while at < out.count, beside(at, out[above].box), out[at].box.minX >= out[above].box.maxX { at += 1 }
+                while at < out.count, beside(at, l.box), out[at].box.maxX <= l.box.minX { at += 1 }
+            } else if let below {
+                while at > 0, beside(at - 1, out[below].box), out[at - 1].box.maxX <= out[below].box.minX { at -= 1 }
+                while at > 0, beside(at - 1, l.box), out[at - 1].box.minX >= l.box.maxX { at -= 1 }
+            }
             out.insert(l, at: at)
         }
     }
@@ -454,7 +466,10 @@ func recognizeBest(_ image: CGImage) async throws -> [Line] {
     let plainWon = b.count > a.count && Double(alnum(b)) > Double(alnum(a)) * 1.15
     // A short line («s = 0», the «3» of a contents page) is seen in one pass and not in the other: before, it was lost with
     // the pass that lost, and the text had a hole nobody was told of (2026-12-24).
-    let both = plainWon ? adding(a, to: b, longerWins: false) : adding(b, to: a, longerWins: false)
+    // Not an icon taken for a Chinese or Arabic letter: in a text without such letters one of them switches the columns off.
+    func other(_ l: Line) -> Bool { l.text.contains { $0.isLetter && !$0.unicodeScalars.allSatisfy { $0.value < 0x530 || (0x1E00...0x1FFF).contains($0.value) } } }
+    let (won, lost) = plainWon ? (b, a) : (a, b), others = won.contains(where: other)
+    let both = adding(lost.filter { $0.sure || others || !other($0) }, to: won, longerWins: false)
     var lines = try await withTiles(both, of: image)
     for (n, text) in try await restoreForeign(lines, in: big).enumerated() { lines[n].text = text }
     return lines

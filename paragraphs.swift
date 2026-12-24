@@ -37,9 +37,9 @@ private func byChance(_ s: String, after a: String, in first: String) -> Bool {
     return s.range(of: #"^([–—]\s+\p{Ll}|\p{L}\.\s|[\d０-９]{1,3}）|[（(]|[\d０-９一二三四五六七八九十]{1,3}[、．])"#, options: .regularExpression) != nil && !isItem(first)
 }
 
-/// «一、», «（一）», «1、»: in Chinese and Japanese also the way a numbered paragraph begins, its first line two characters in.
+/// «一、», «（一）», «1、», «1）»: in Chinese and Japanese also the way a numbered paragraph begins, its first line two characters in.
 private func isNumberedParagraph(_ s: String) -> Bool {
-    s.range(of: #"^([（(]([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[）)]|([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[、．])"#, options: .regularExpression) != nil && s.contains(where: isSpaceless)
+    s.range(of: #"^([（(]([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[）)]|[\d０-９]{1,3}）|([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[、．])"#, options: .regularExpression) != nil && s.contains(where: isSpaceless)
 }
 
 private func isCode(_ s: String) -> Bool {
