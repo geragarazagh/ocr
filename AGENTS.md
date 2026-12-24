@@ -11,7 +11,7 @@ Offline macOS screen & image text recognition (plus QR fallback) using Apple Vis
 - `window.swift` — shared 340 pt fixed settings window, Carbon hot-key recorder, Open at Login helper.
 - `updates.swift` — Sparkle 2.10.1 updater.
 
-## Build & Test
+## Build
 
 - `./build` — builds ad-hoc signed `OCR.app` (`-target arm64-apple-macos13.0`). Works with Xcode Command Line Tools alone (`iconutil` fallback). Full Xcode is used for `Assets.car` (required when `SIGN_ID` is set).
 

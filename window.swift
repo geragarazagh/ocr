@@ -124,7 +124,6 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
     let name: String
     let github: String
     let does: String?
-    let login: SMAppService
     var shortcut: Shortcut
     var hotKey: EventHotKeyRef?
     var cancelKey: Shortcut? // a second recorded key, for an app that has something to cancel
@@ -147,8 +146,6 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
         self.does = does
         self.name = name
         self.github = github
-        let id = Bundle.main.bundleIdentifier ?? ""
-        login = SMAppService.agent(plistName: "\(id).login.plist")
         let d = UserDefaults.standard
         shortcut = storedShortcut(d, "key", "mods") ?? defaultShortcut
         cancelKey = storedShortcut(d, "cancelKey", "cancelMods") ?? defaultCancel
@@ -295,12 +292,13 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
     /// the main thread, the switch set after.
     /// An answer older than the person's click is dropped.
     func refreshLogin() {
+        if loginChanging { return }
         loginAsked += 1
         let mine = loginAsked
-        let plist = "\(Bundle.main.bundleIdentifier ?? "").login.plist"   // the same agent as `login`, made where it is asked
+        let plist = "\(Bundle.main.bundleIdentifier ?? "").login.plist"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let on = SMAppService.agent(plistName: plist).status == .enabled
-            DispatchQueue.main.async { if let self, mine == self.loginAsked { self.loginSwitch.state = on ? .on : .off; self.loginSwitch.isEnabled = true } }
+            DispatchQueue.main.async { if let self, mine == self.loginAsked, !self.loginChanging { self.loginSwitch.state = on ? .on : .off; self.loginSwitch.isEnabled = true } }
         }
     }
     private var loginAsked = 0
@@ -312,21 +310,33 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
     }
 
     @objc func loginChanged() {
-        loginAsked += 1
-        do {
-            if loginSwitch.state == .on {
-                if login.status != .requiresApproval { try login.register() }
-            } else {
-                try login.unregister()
+        // Off the main thread, as refreshLogin asks: each of these calls waits for smd, seconds on a busy Mac.
+        loginChanging = true
+        loginSwitch.isEnabled = false
+        let on = loginSwitch.state == .on, plist = "\(Bundle.main.bundleIdentifier ?? "").login.plist"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let login = SMAppService.agent(plistName: plist)
+            var failed: String?
+            do {
+                if on {
+                    if login.status != .requiresApproval { try login.register() }
+                } else {
+                    try login.unregister()
+                }
+            } catch { failed = "\(error)" }
+            let now = login.status, problem = failed
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loginChanging = false
+                self.loginSwitch.state = now == .enabled ? .on : .off
+                self.loginSwitch.isEnabled = true
+                if let problem { report("\(self.name): \(L("Open at Login"))", problem) }
+                // Switched off by the person in System Settings before: only there it goes on again.
+                if now == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
             }
-        } catch {
-            report("\(name): \(L("Open at Login"))", "\(error)")
         }
-        let now = login.status
-        loginSwitch.state = now == .enabled ? .on : .off
-        // Switched off by the person in System Settings before: only there it goes on again.
-        if now == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
+    private var loginChanging = false   // a click is being carried out: it says how the switch stands when it is done
 
     // MARK: hot key
 
@@ -344,6 +354,12 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
     }
 
     // MARK: recording
+
+    /// Why a key was not taken, on the screen and by VoiceOver, which reads no label that only changes.
+    private func refuse(_ why: String) {
+        status.stringValue = why
+        NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [.announcement: why, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
 
     @objc func keyButtonClicked() {
         let same = recording && !recordingCancel
@@ -403,18 +419,18 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
         let new = Shortcut(key: key, mods: mods)
         // A plain letter or Shift + letter would stop typing that letter everywhere. F-keys type nothing.
         if mods & (cmdKey | optionKey | controlKey) == 0 && functionKeys[key] == nil && !(recordingCancel && key == kVK_Escape) {
-            status.stringValue = L("Needs ⌘, ⌥ or ⌃")
+            refuse(L("Needs ⌘, ⌥ or ⌃"))
             return
         }
         // Told by the letter the layout puts there (on a Cyrillic one, its Latin twin), as menus are.
         let letter = mods == cmdKey ? keyName(key).uppercased() : ""
         if letter == "W" || letter == "Q" { return cancelRecording() }   // pressed to leave
         if ["C", "V", "X", "Z", "A", "S", "N", "O", "P", "F", "T", "H", "M", ","].contains(letter) {   // every app's own menu: taken, gone from every app
-            status.stringValue = L("This shortcut can’t be used")
+            refuse(L("This shortcut can’t be used"))
             return
         }
         if recordingCancel {
-            if new == shortcut { status.stringValue = L("Already in use"); return }
+            if new == shortcut { refuse(L("Already in use")); return }
             cancelKey = new
             UserDefaults.standard.set(key, forKey: "cancelKey")   // nosemgrep (a shortcut key code in the app's own defaults, not a secret)
             UserDefaults.standard.set(mods, forKey: "cancelMods")
@@ -422,9 +438,9 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
             refresh()
             return
         }
-        if new == cancelKey { status.stringValue = L("Already in use"); return }
-        if !tapOwnsKeys && takenByMacOS(new) { status.stringValue = L("Conflicts with macOS"); return }
-        if register(new) != noErr && !tapOwnsKeys { status.stringValue = L("This shortcut can’t be used"); return }
+        if new == cancelKey { refuse(L("Already in use")); return }
+        if !tapOwnsKeys && takenByMacOS(new) { refuse(L("Conflicts with macOS")); return }
+        if register(new) != noErr && !tapOwnsKeys { refuse(L("This shortcut can’t be used")); return }
         shortcut = new
         UserDefaults.standard.set(key, forKey: "key")   // nosemgrep (a shortcut key code in the app's own defaults, not a secret)
         UserDefaults.standard.set(mods, forKey: "mods")
