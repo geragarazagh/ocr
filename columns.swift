@@ -60,12 +60,13 @@ func inColumns(_ given: [PlacedPiece], ink: () -> Ink?) -> String? {
     /// The zero of such fonts has a stroke through it, and Vision reads ø (Menlo, 27.3): beside a digit or with no letter
     /// beside it, it is the zero.
     func zeros(_ row: String) -> String {
-        // In a row with other Danish or Norwegian letters it is the letter.
-        guard row.contains("ø") || row.contains("Ø"), !row.contains(where: { "æåÆÅ".contains($0) }) else { return row }
+        guard row.contains("ø") || row.contains("Ø") else { return row }
+        // In a row with other Danish or Norwegian letters it is the letter, but for one beside a digit («Håndtag 100»).
+        let danish = row.contains { "æåÆÅ".contains($0) }
         var c = Array(row)
         for i in c.indices where "øØ".contains(c[i]) {
             let beside = [i - 1, i + 1].filter(c.indices.contains).map { c[$0] }
-            if beside.contains(where: \.isNumber) || !beside.contains(where: \.isLetter) { c[i] = "0" }
+            if beside.contains(where: \.isNumber) || !danish && !beside.contains(where: \.isLetter) { c[i] = "0" }
         }
         return String(c)
     }

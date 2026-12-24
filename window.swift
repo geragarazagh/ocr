@@ -312,6 +312,7 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
     @objc func loginChanged() {
         // Off the main thread, as refreshLogin asks: each of these calls waits for smd, seconds on a busy Mac.
         loginChanging = true
+        loginAsked += 1   // a question asked before the click may be answered after it is carried out
         loginSwitch.isEnabled = false
         let on = loginSwitch.state == .on, plist = "\(Bundle.main.bundleIdentifier ?? "").login.plist"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in

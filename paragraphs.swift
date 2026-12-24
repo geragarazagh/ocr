@@ -22,15 +22,19 @@ private func isSpaceless(_ c: Character) -> Bool {
         || (0xFF00...0xFFEF).contains($0.value) || (0x0E00...0x0EFF).contains($0.value) || (0x1000...0x109F).contains($0.value) || (0x1780...0x17FF).contains($0.value) }
 }
 
-/// «-», «•», «1.», «a)», «・», «①», «（1）», «1、»: the line starts an item, whatever stands above it.
+/// «-», «•», «1.», «a)», «・», «①», «（1）», «1、», «1）», «●»: the line starts an item, whatever stands above it.
 private func isItem(_ s: String) -> Bool {
-    s.range(of: #"^([-–—•·▪◦*+✓☐]\s|(\d{1,3}|\p{L})[.)]\s|[・･①-⓿]|[（(]([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[）)]|([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[、．])"#, options: .regularExpression) != nil
+    s.range(of: #"^([-–—•·▪◦*+✓☐]\s|(\d{1,3}|\p{L})[.)]\s|[・･①-⓿●○■□◆◇▶►➤※]|[\d０-９]{1,3}）|[（(]([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[）)]|([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[、．])"#, options: .regularExpression) != nil
 }
 
 /// A dash, an initial or an abbreviation («— и», «А. Пушкин», «г. Москва», «(12)», «二、三») can also stand first by chance, in the middle of
-/// a sentence: it starts an item only after a finished one, or where the paragraph above is an item itself.
+/// a sentence: it starts an item only after a finished one, or where the paragraph above is an item itself. In a conversation
+/// it is not: «— Приду завтра, |— сказал он»; a list's items all begin the same way, large or small.
 private func byChance(_ s: String, after a: String, in first: String) -> Bool {
-    s.range(of: #"^([–—]\s+\p{Ll}|\p{L}\.\s|[（(]|[\d０-９一二三四五六七八九十]{1,3}[、．])"#, options: .regularExpression) != nil && !isItem(first) && !(a.last.map { ".!?…:;»”\"。！？：；」』".contains($0) } ?? true)
+    let ended = a.last.map { ".!?…:;»”\"。！？：；」』".contains($0) } ?? true
+    if ended { return false }
+    if s.range(of: #"^[–—]\s+\p{Ll}"#, options: .regularExpression) != nil, first.range(of: #"^[–—]\s*[«„“"]?\p{Lu}"#, options: .regularExpression) != nil { return true }
+    return s.range(of: #"^([–—]\s+\p{Ll}|\p{L}\.\s|[①-⓿・･]|[（(]|[\d０-９一二三四五六七八九十]{1,3}[、．])"#, options: .regularExpression) != nil && !isItem(first)
 }
 
 private func isCode(_ s: String) -> Bool {
@@ -56,16 +60,24 @@ private let dictionary = DispatchQueue(label: "dictionary")
 private func isWord(_ w: String, _ languages: [String]) -> Bool? {
     dictionary.sync {
         let checker = NSSpellChecker.shared, known = checker.availableLanguages.filter { l in languages.contains { l == $0 || l.hasPrefix($0 + "_") } }   // pt is pt_BR and pt_PT
-        guard !known.isEmpty else { return nil }
-        return known.contains { checker.checkSpelling(of: w, startingAt: 0, language: $0, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound }
+        func right(_ w: String, _ l: String) -> Bool { checker.checkSpelling(of: w, startingAt: 0, language: l, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound }
+        // A dictionary not loaded yet finds every word right, and the first hyphen of all was glued («ктото», 2026-12-24): one
+        // that has nothing against a heap of letters is waited for, and after half a second not asked.
+        let heap = w.contains(where: isCyr) ? "ъыщйъ" : "xqzjvk"
+        let ready = known.filter { l in
+            for n in 0..<10 { if !right(heap, l) { return true }; if n < 9 { usleep(50_000) } }
+            return false
+        }
+        return ready.isEmpty ? nil : ready.contains { right(w, $0) }
     }
 }
 
-/// A Cyrillic word is looked up as Russian and as Ukrainian: a short text in one passes for the other.
-private func languages(of text: String) -> [String] {
-    if text.contains(where: isCyr) { return ["ru", "uk"] }
+/// A Cyrillic word is looked up as Russian and as Ukrainian: a short text in one passes for the other. The word's own
+/// letters decide: a French one in a text with a Russian name in it is French.
+private func languages(of word: String, in text: String) -> [String] {
+    if word.contains(where: isCyr) { return ["ru", "uk"] }
     let r = NLLanguageRecognizer()
-    r.processString(text)
+    r.processString(String(text.filter { !isCyr($0) }))
     return [r.dominantLanguage?.rawValue ?? "en"]
 }
 
@@ -75,11 +87,13 @@ private func joined(_ a: String, _ b: String) -> String {
     if last == "-" || last == "‐" {
         let left = a.dropLast()
         guard let before = left.last, before.isLetter else { return a + " " + b }   // a dash after a space
+        let whole = String(left.reversed().prefix { $0.isLetter }.reversed()) + b.prefix { $0.isLetter }
         let l = left.reversed().prefix { $0.isLetter }.reversed().map(String.init).joined().lowercased()
         let r = b.prefix { $0.isLetter }.lowercased()
         guard before.isLowercase && first.isLowercase && l.count > 1 && r.count > 1 else { return a + b }
-        let of = languages(of: a + " " + b)
-        let page = isWord(l + r, of) == true || !hyphenAfter.contains(l) && !hyphenBefore.contains(r) && !(isWord(l, of) == true && isWord(r, of) == true)
+        let of = languages(of: whole, in: a + " " + b)
+        // As it is written too: «Portland» and every German noun are no words in small letters.
+        let page = isWord(whole, of) == true || isWord(l + r, of) == true || !hyphenAfter.contains(l) && !hyphenBefore.contains(r) && !(isWord(l, of) == true && isWord(r, of) == true)
         return (page ? String(left) : a) + b
     }
     return isSpaceless(last) && isSpaceless(first) ? a + b : a + " " + b
@@ -145,7 +159,8 @@ private func breaks(_ lines: [PlacedLine], _ boxes: [CGRect]) -> [Bool] {
         // A new paragraph says so itself: an item's mark, a gap, an indented first line.
         let said = isItem(texts[i + 1]) && !byChance(texts[i + 1], after: texts[i], in: texts[start]) || steps[i] > step * 1.35
             || shift > h * 0.8 && !(i == start && isItem(texts[i]))   // an item's second line hangs under its text
-            || shift < -h * 0.8 && !(i == start && !isItem(texts[i]))   // only a first line may stand further in
+            // Only a first line may stand further in; an item's too in Chinese and Japanese, whose numbered paragraphs begin two characters in.
+            || shift < -h * 0.8 && !(i == start && (spaceless || !isItem(texts[i])))
         if said { start = i + 1; continue }
         plain += 1
         let next = texts[i + 1]
