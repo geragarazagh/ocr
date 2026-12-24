@@ -662,14 +662,24 @@ actor Engine {
     }
 
     private func warmUpOnce() async {
+        // A macOS that reads the card its own way fails it with sound models too (27.3, 2026-12-22), and then every launch threw the
+        // models away and compiled them three times, with Copy Text waiting. Rebuilt in vain once, not again on this macOS
+        // for a week: a full disk fails it too, and a cache may break later.
+        let system = ProcessInfo.processInfo.operatingSystemVersionString, key = "selfTestFailedOn"
+        let failed = UserDefaults.standard.dictionary(forKey: key)
+        let inVain = failed?["system"] as? String == system && (failed?["date"] as? Date).map { Date().timeIntervalSince($0) < 7 * 86400 } ?? false
         for attempt in 1...3 {
             if let problem = await selfTest() {
-                failure = "Self-test failed (attempt \(attempt) of 3), model cache removed.\n\(problem)"
+                if inVain { break }
+                failure = "Self-test failed (attempt \(attempt) of 3), model cache rebuilt.\n\(problem)"
                 try? FileManager.default.removeItem(at: modelCache())
             } else {
-                failure = nil; break
+                failure = nil
+                UserDefaults.standard.removeObject(forKey: key)
+                break
             }
         }
+        if failure != nil { UserDefaults.standard.set(["system": system, "date": Date()], forKey: key) }
         ready = true
         visionLimit = 20
     }
