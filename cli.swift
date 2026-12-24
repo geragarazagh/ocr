@@ -110,7 +110,7 @@ private func runFiles(_ paths: [String], quiet: Bool) -> Never {
     """
     let guiFlags: Set<String> = ["--login", "--background"]
     guard let first = rest.first else {
-        if named { print(usage); exit(0) }
+        if named || !answersForItself() { print(usage); exit(0) }   // in a terminal the bare binary opened a second OCR
         return false
     }
 
