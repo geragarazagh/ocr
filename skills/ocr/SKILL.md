@@ -29,7 +29,7 @@ defaults read /Applications/OCR.app/Contents/Info CFBundleShortVersionString
    ocr-cli -q page1.png page2.png
    ```
    Several files: each text starts with `==> PATH <==`; exit 1 if any file fails. An image with no text but a QR or barcode gives its payload. A TIFF gives all its pages, a blank line between them.
-   The text is not line for line as in the picture: a wrapped paragraph comes as one line, its page hyphens taken out (in doubt the break or the hyphen stays, so not every one is the author's); code, terminal text and tables in a font of one width keep their columns by spaces.
+   The text is not line for line as in the picture: a wrapped paragraph comes as one line, its page hyphens taken out (in doubt the break stays, so not every one is the author's, and a hyphen may be taken out of a rare compound); code, terminal text and tables in a font of one width keep their columns by spaces.
    The app binary itself takes the same arguments: `/Applications/OCR.app/Contents/MacOS/OCR -q screenshot.png`.
 2. **Run Vision self-test** (when it fails, Vision's model cache is deleted and rebuilt, up to 3 tries, which can take minutes; exit 1 if it still fails):
    ```sh

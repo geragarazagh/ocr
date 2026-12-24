@@ -61,12 +61,12 @@ func inColumns(_ given: [PlacedPiece], ink: () -> Ink?) -> String? {
     /// beside it, it is the zero.
     func zeros(_ row: String) -> String {
         guard row.contains("ø") || row.contains("Ø") else { return row }
-        // In a row with other Danish or Norwegian letters it is the letter, but for one beside a digit («Håndtag 100»).
+        // In a row with other Danish or Norwegian letters it is the letter, but for one after a digit («Håndtag 100»); before one it is the sign of a diameter («Ø110»).
         let danish = row.contains { "æåÆÅ".contains($0) }
         var c = Array(row)
         for i in c.indices where "øØ".contains(c[i]) {
             let beside = [i - 1, i + 1].filter(c.indices.contains).map { c[$0] }
-            if beside.contains(where: \.isNumber) || !danish && !beside.contains(where: \.isLetter) { c[i] = "0" }
+            if danish ? i > 0 && c[i - 1].isNumber : beside.contains(where: \.isNumber) || !beside.contains(where: \.isLetter) { c[i] = "0" }
         }
         return String(c)
     }

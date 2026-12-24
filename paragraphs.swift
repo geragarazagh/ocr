@@ -24,17 +24,22 @@ private func isSpaceless(_ c: Character) -> Bool {
 
 /// «-», «•», «1.», «a)», «・», «①», «（1）», «1、», «1）», «●»: the line starts an item, whatever stands above it.
 private func isItem(_ s: String) -> Bool {
-    s.range(of: #"^([-–—•·▪◦*+✓☐]\s|(\d{1,3}|\p{L})[.)]\s|[・･①-⓿●○■□◆◇▶►➤※]|[\d０-９]{1,3}）|[（(]([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[）)]|([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[、．])"#, options: .regularExpression) != nil
+    s.range(of: #"^([-–—•·▪◦*+✓☐]\s|(\d{1,3}|\p{L})[.)]\s|[・･①-⓿●■□◆◇▶►➤※]|○\s|[\d０-９]{1,3}）|[（(]([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[）)]|([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[、．])"#, options: .regularExpression) != nil
 }
 
 /// A dash, an initial or an abbreviation («— и», «А. Пушкин», «г. Москва», «(12)», «二、三») can also stand first by chance, in the middle of
 /// a sentence: it starts an item only after a finished one, or where the paragraph above is an item itself. In a conversation
-/// it is not: «— Приду завтра, |— сказал он»; a list's items all begin the same way, large or small.
+/// it is not: «— Приду завтра, |— сказал он», small after a capital and a comma.
 private func byChance(_ s: String, after a: String, in first: String) -> Bool {
     let ended = a.last.map { ".!?…:;»”\"。！？：；」』".contains($0) } ?? true
     if ended { return false }
-    if s.range(of: #"^[–—]\s+\p{Ll}"#, options: .regularExpression) != nil, first.range(of: #"^[–—]\s*[«„“"]?\p{Lu}"#, options: .regularExpression) != nil { return true }
-    return s.range(of: #"^([–—]\s+\p{Ll}|\p{L}\.\s|[①-⓿・･]|[（(]|[\d０-９一二三四五六七八九十]{1,3}[、．])"#, options: .regularExpression) != nil && !isItem(first)
+    if a.last == ",", s.range(of: #"^[–—]\s+\p{Ll}"#, options: .regularExpression) != nil, first.range(of: #"^[–—]\s*[«„“"]?\p{Lu}"#, options: .regularExpression) != nil { return true }
+    return s.range(of: #"^([–—]\s+\p{Ll}|\p{L}\.\s|[\d０-９]{1,3}）|[（(]|[\d０-９一二三四五六七八九十]{1,3}[、．])"#, options: .regularExpression) != nil && !isItem(first)
+}
+
+/// «一、», «（一）», «1、»: in Chinese and Japanese also the way a numbered paragraph begins, its first line two characters in.
+private func isNumberedParagraph(_ s: String) -> Bool {
+    s.range(of: #"^([（(]([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[）)]|([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[、．])"#, options: .regularExpression) != nil && s.contains(where: isSpaceless)
 }
 
 private func isCode(_ s: String) -> Bool {
@@ -44,7 +49,7 @@ private func isCode(_ s: String) -> Bool {
 
 /// How the text goes on after the break: in lower case or a script without case, or not (a capital, a digit, a sign).
 private func goesOn(_ s: String) -> Bool {
-    guard let c = s.first(where: { !"«„“”\"'(‘".contains($0) }) else { return false }
+    guard let c = s.first(where: { !"«„“”\"'(‘–— ".contains($0) }) else { return false }
     return c.isLetter && !c.isUppercase
 }
 
@@ -57,6 +62,7 @@ private let hyphenBefore: Set<String> = ["то", "либо", "нибудь", "н
 /// Is it a word of the text's language, by macOS's own dictionaries? Nil where macOS has none for it.
 /// On one queue: the checker is one for the whole process.
 private let dictionary = DispatchQueue(label: "dictionary")
+private var waited: Set<String> = []   // on that queue only
 private func isWord(_ w: String, _ languages: [String]) -> Bool? {
     dictionary.sync {
         let checker = NSSpellChecker.shared, known = checker.availableLanguages.filter { l in languages.contains { l == $0 || l.hasPrefix($0 + "_") } }   // pt is pt_BR and pt_PT
@@ -65,7 +71,9 @@ private func isWord(_ w: String, _ languages: [String]) -> Bool? {
         // that has nothing against a heap of letters is waited for, and after half a second not asked.
         let heap = w.contains(where: isCyr) ? "ъыщйъ" : "xqzjvk"
         let ready = known.filter { l in
-            for n in 0..<10 { if !right(heap, l) { return true }; if n < 9 { usleep(50_000) } }
+            // Waited for once: of some languages macOS lists a dictionary it does not have (Polish, Greek here).
+            for n in 0..<(waited.contains(l) ? 1 : 10) { if n > 0 { usleep(50_000) }; if !right(heap, l) { return true } }
+            waited.insert(l)
             return false
         }
         return ready.isEmpty ? nil : ready.contains { right(w, $0) }
@@ -160,7 +168,7 @@ private func breaks(_ lines: [PlacedLine], _ boxes: [CGRect]) -> [Bool] {
         let said = isItem(texts[i + 1]) && !byChance(texts[i + 1], after: texts[i], in: texts[start]) || steps[i] > step * 1.35
             || shift > h * 0.8 && !(i == start && isItem(texts[i]))   // an item's second line hangs under its text
             // Only a first line may stand further in; an item's too in Chinese and Japanese, whose numbered paragraphs begin two characters in.
-            || shift < -h * 0.8 && !(i == start && (spaceless || !isItem(texts[i])))
+            || shift < -h * 0.8 && !(i == start && (isNumberedParagraph(texts[i]) || !isItem(texts[i])))
         if said { start = i + 1; continue }
         plain += 1
         let next = texts[i + 1]
