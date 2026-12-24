@@ -4,8 +4,9 @@
 //
 // The grid is looked for in the picture itself. Vision's boxes of single words are reckoned, not measured (off by up to
 // half a character, 2026-12-23, macOS 27.3), and by them code and prose look alike. The ink does not: between two cells
-// there is a gap on every line at once. On 30 pictures in five such fonts 81-100 % of the cell borders were free of ink,
-// on 25 in ordinary fonts at most 40 %. Text off the grid is copied as before.
+// there is a gap on every line at once. On drawn pictures of code and tables in seven such fonts 59-100 % of the borders
+// between two characters were free of ink (the least at 9 pt, where letters touch), in eight ordinary fonts at most 38 %
+// (prose, menus, labels with values, two columns; 2026-12-24). Text off the grid is copied as before.
 
 import CoreGraphics
 import Foundation
@@ -16,48 +17,51 @@ struct PlacedPiece {
     var box: CGRect
 }
 
-/// Where the picture is not its background: a byte for every pixel, 1 is ink.
+/// The picture in grey, and where in a row of it is ink.
 struct Ink {
     let width: Int, height: Int
-    private(set) var on: [UInt8]
+    private var grey: [UInt8]
 
     init?(_ image: CGImage) {
         width = image.width; height = image.height
-        on = [UInt8](repeating: 0, count: width * height)
+        grey = [UInt8](repeating: 0, count: width * height)
         let w = width, h = height
-        let drawn = on.withUnsafeMutableBytes { p -> Bool in
+        let drawn = grey.withUnsafeMutableBytes { p -> Bool in
             guard let c = CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
             c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
         guard drawn else { return nil }
-        var shades = [Int](repeating: 0, count: 256)
-        for v in on { shades[Int(v)] += 1 }
-        let ground = shades.firstIndex(of: shades.max()!)!
-        for i in on.indices { on[i] = abs(Int(on[i]) - ground) > 50 ? 1 : 0 }
     }
 
-    /// For every pixel column: is there ink between the two heights?
-    func columns(from top: Int, to bottom: Int) -> [Bool] {
+    /// For every pixel column: is there ink between the two heights? Ink is what differs from the background, and the
+    /// background is the row's own, taken where its text stands (`left` to `right`): of the whole picture it was the page
+    /// around a dark block of code, and then the block was all ink and lost its indentation (2026-12-24).
+    func columns(from top: Int, to bottom: Int, left: Int, right: Int) -> [Bool] {
         var out = [Bool](repeating: false, count: width)
-        for y in max(top, 0)..<max(min(bottom, height), max(top, 0)) {
-            for x in 0..<width where on[y * width + x] != 0 { out[x] = true }
-        }
+        let ys = max(top, 0)..<max(min(bottom, height), max(top, 0)), xs = max(left, 0)..<max(min(right, width), max(left, 0))
+        var shades = [Int](repeating: 0, count: 256)
+        for y in ys { for x in xs { shades[Int(grey[y * width + x])] += 1 } }
+        let ground = shades.firstIndex(of: shades.max()!)!
+        for y in ys { for x in 0..<width where abs(Int(grey[y * width + x]) - ground) > 50 { out[x] = true } }
         return out
     }
 }
 
 /// The text with its columns, or nil when the picture isn't set in a font of one width (or too little of it to tell).
 func inColumns(_ given: [PlacedPiece], ink: () -> Ink?) -> String? {
-    // Vision reads the dashes of `ls -l` as the Japanese ー or the Chinese 一 (one); next to Latin letters they are dashes.
+    // Vision reads the dashes of `ls -l` as the Japanese ー or the Chinese 一 (one); next to Latin letters they are dashes,
+    // and so are they alone in a cell of a table that has no other such character.
+    let latin = given.contains { $0.text.contains { $0.isASCII && $0.isLetter } } && !given.contains { $0.text.contains { isForeign($0) && !"ー一".contains($0) } }
     let pieces = given.map { p in
-        PlacedPiece(text: p.text.contains { $0.isASCII && $0.isLetter } ? String(p.text.map { "ー一".contains($0) ? "-" : $0 }) : p.text, box: p.box)
+        PlacedPiece(text: latin || p.text.contains { $0.isASCII && $0.isLetter } ? String(p.text.map { "ー一".contains($0) ? "-" : $0 }) : p.text, box: p.box)
     }.filter { !$0.text.isEmpty }
     /// The zero of such fonts has a stroke through it, and Vision reads ø (Menlo, 27.3): beside a digit or with no letter
     /// beside it, it is the zero.
     func zeros(_ row: String) -> String {
-        guard row.contains("ø") || row.contains("Ø") else { return row }
+        // In a row with other Danish or Norwegian letters it is the letter.
+        guard row.contains("ø") || row.contains("Ø"), !row.contains(where: { "æåÆÅ".contains($0) }) else { return row }
         var c = Array(row)
         for i in c.indices where "øØ".contains(c[i]) {
             let beside = [i - 1, i + 1].filter(c.indices.contains).map { c[$0] }
@@ -66,7 +70,7 @@ func inColumns(_ given: [PlacedPiece], ink: () -> Ink?) -> String? {
         return String(c)
     }
     // Chinese, Japanese and Korean characters take two cells, Arabic or Thai none that can be counted.
-    guard !pieces.contains(where: { $0.box.width <= 0 || $0.text.unicodeScalars.contains { $0.properties.isAlphabetic && $0.value >= 0x530 && !(0x1E00...0x1FFF).contains($0.value) } }) else { return nil }
+    guard !pieces.contains(where: { $0.box.width <= 0 || $0.text.unicodeScalars.contains { $0.properties.isAlphabetic && $0.value >= 0x530 && !(0x1E00...0x1FFF).contains($0.value) && !(0x2100...0x24FF).contains($0.value) } }) else { return nil }
     // About the width of a character: Vision's lines, unlike its words, are measured.
     let widths = pieces.filter { $0.text.count >= 5 }.map { (each: $0.box.width / (CGFloat($0.text.count) - 0.2), n: $0.text.count) }.sorted { $0.each < $1.each }
     let all = widths.map(\.n).reduce(0, +)
@@ -84,7 +88,7 @@ func inColumns(_ given: [PlacedPiece], ink: () -> Ink?) -> String? {
     var lines: [(ink: [Bool], from: Int, to: Int, y: CGFloat, text: [Character], pieces: [PlacedPiece])] = []
     for r in rows {
         let y = r.pieces.map(\.box.midY).reduce(0, +) / CGFloat(r.pieces.count), sorted = r.pieces.sorted { $0.box.minX < $1.box.minX }
-        var line = ink.columns(from: Int(y - about * 0.85), to: Int(y + about * 0.85))
+        var line = ink.columns(from: Int(y - about * 0.85), to: Int(y + about * 0.85), left: Int(sorted[0].box.minX - about), right: Int(sorted.map(\.box.maxX).max()! + about))
         let near = sorted.map { ($0.box.minX - about * 0.6)...($0.box.maxX + about * 0.6) }
         for x in line.indices where line[x] && !near.contains(where: { $0.contains(CGFloat(x)) }) { line[x] = false }
         guard let from = line.firstIndex(of: true), let to = line.lastIndex(of: true) else { return nil }
@@ -143,14 +147,22 @@ private func laid(_ characters: [Character], _ pieces: [PlacedPiece], in cells: 
 /// The grid all rows stand on: the width of a cell and where one begins. Every width near `about` is tried at every
 /// place; the best has the most borders between two cells free of ink. Nil when even the best has too few.
 private func grid(_ rows: [(ink: [Bool], from: Int, to: Int)], about: CGFloat) -> (cell: CGFloat, origin: CGFloat)? {
+    // How much ink stands left of every pixel column, so that a cell is asked in one step.
+    let sums = rows.map { r in r.ink.reduce(into: [0]) { $0.append($0.last! + ($1 ? 1 : 0)) } }
+    // Only a border between two cells that both hold a character says anything: one in a gap is free in any font, and a
+    // window's labels and values, a menu or a table of contents passed for code by their gaps (2026-12-24).
     func free(_ cell: CGFloat, _ origin: CGFloat) -> (share: CGFloat, of: Int) {
         var free = 0, all = 0
-        for r in rows {
+        for (r, sum) in zip(rows, sums) {
+            func held(_ from: CGFloat) -> Bool {
+                let a = min(max(Int(from + cell * 0.15), 0), r.ink.count), b = min(max(Int(from + cell * 0.85) + 1, a), r.ink.count)
+                return sum[b] > sum[a]
+            }
             var k = ((CGFloat(r.from) + cell * 0.3 - origin) / cell).rounded(.up)
             while true {
                 let x = Int((origin + k * cell).rounded())
                 if CGFloat(x) > CGFloat(r.to) - cell * 0.3 || x >= r.ink.count { break }
-                if x >= 0 { all += 1; if !r.ink[x] { free += 1 } }
+                if x >= 0, held(origin + (k - 1) * cell), held(origin + k * cell) { all += 1; if !r.ink[x] { free += 1 } }
                 k += 1
             }
         }
@@ -166,7 +178,7 @@ private func grid(_ rows: [(ink: [Bool], from: Int, to: Int)], about: CGFloat) -
         }
     }
     look(stride(from: about * 0.9, through: about * 1.07, by: 0.04)) { stride(from: 0, to: $0, by: 1) }
-    guard best.share >= 0.7 else { return nil }
+    guard best.share >= 0.5 else { return nil }
     let (c, o) = (best.cell, best.origin)
     look(stride(from: c - 0.04, through: c + 0.04, by: 0.01)) { _ in stride(from: o - 1, to: o + 1.1, by: 0.25) }
     // Many places can be equally free: the middle of them, so that a cell's own characters stand in its middle.
