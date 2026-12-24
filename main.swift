@@ -413,7 +413,7 @@ func withTiles(_ lines: [Line], of image: CGImage) async throws -> [Line] {
                 let map = { (b: CGRect) in CGRect(x: (t.minX + b.minX * t.width) / CGFloat(w), y: 1 - (t.minY + (1 - b.minY) * t.height) / CGFloat(h),
                                                   width: b.width * t.width / CGFloat(w), height: b.height * t.height / CGFloat(h)) }
                 let inTile = (try? await readRetrying(upscaled(c, 1.5))) ?? []
-                return (i, inTile.map { l in Line(text: l.text, box: map(l.box), boxOf: { l.boxOf($0).map(map) }) })
+                return (i, inTile.map { l in Line(text: l.text, box: map(l.box), boxOf: { l.boxOf($0).map(map) }, sure: l.sure) })
             }
         }
         return try await group.reduce(into: [(Int, [Line])]()) { $0.append($1) }.sorted { $0.0 < $1.0 }.flatMap(\.1)
@@ -428,22 +428,26 @@ func adding(_ found: [Line], to lines: [Line], longerWins: Bool) -> [Line] {
         return !i.isNull && i.width * i.height > 0.5 * min(a.width * a.height, b.width * b.height)
     }
     var out = lines
-    for l in found.sorted(by: { $0.text.count > $1.text.count }) {
+    // Not an icon taken for a Chinese or Arabic letter: in a text without such letters one of them switches the columns off.
+    func foreign(_ l: Line) -> Bool { l.text.contains(where: isForeign) }
+    let others = lines.contains { $0.sure && foreign($0) }
+    for l in found.sorted(by: { $0.text.count > $1.text.count }) where l.sure || others || !foreign(l) {
         if let n = out.firstIndex(where: { same($0.box, l.box) }) {
-            if longerWins, l.text.count > out[n].text.count { out[n] = l }
+            if longerWins, l.sure || !out[n].sure, l.text.count > out[n].text.count { out[n] = l }
         } else {
             // A new line goes under the nearest line above it in its column.
             let above = out.lastIndex { $0.box.midY > l.box.midY && $0.box.minX < l.box.maxX && l.box.minX < $0.box.maxX }
             // With none above, over the nearest below: the first number of a column of them stood before the whole text.
             let below = out.firstIndex { $0.box.midY < l.box.midY && $0.box.minX < l.box.maxX && l.box.minX < $0.box.maxX }
             var at = above.map { $0 + 1 } ?? below ?? out.firstIndex { $0.box.midY < l.box.midY } ?? out.count
-            // Read row by row (a contents page), a line goes among its own row: behind the whole row above it, before the whole row below.
             func beside(_ n: Int, _ o: CGRect) -> Bool { abs(out[n].box.midY - o.midY) < min(out[n].box.height, o.height) / 2 }
-            if let above {
-                while at < out.count, beside(at, out[above].box), out[at].box.minX >= out[above].box.maxX { at += 1 }
+            if let below, below > 0, !beside(below - 1, out[below].box), !beside(below - 1, l.box) {
+                at = max(at, below)   // read column by column: right over the next line of its own, not under the heading of both
+            } else {
+                // Read row by row (a contents page), a line goes among its own row: behind the whole row above it, before the whole row below.
+                if let above { while at < out.count, beside(at, out[above].box), out[at].box.minX >= out[above].box.maxX { at += 1 } }
+                else if let below { while at > 0, beside(at - 1, out[below].box), out[at - 1].box.maxX <= out[below].box.minX { at -= 1 } }
                 while at < out.count, beside(at, l.box), out[at].box.maxX <= l.box.minX { at += 1 }
-            } else if let below {
-                while at > 0, beside(at - 1, out[below].box), out[at - 1].box.maxX <= out[below].box.minX { at -= 1 }
                 while at > 0, beside(at - 1, l.box), out[at - 1].box.minX >= l.box.maxX { at -= 1 }
             }
             out.insert(l, at: at)
@@ -466,10 +470,7 @@ func recognizeBest(_ image: CGImage) async throws -> [Line] {
     let plainWon = b.count > a.count && Double(alnum(b)) > Double(alnum(a)) * 1.15
     // A short line («s = 0», the «3» of a contents page) is seen in one pass and not in the other: before, it was lost with
     // the pass that lost, and the text had a hole nobody was told of (2026-12-24).
-    // Not an icon taken for a Chinese or Arabic letter: in a text without such letters one of them switches the columns off.
-    func other(_ l: Line) -> Bool { l.text.contains { $0.isLetter && !$0.unicodeScalars.allSatisfy { $0.value < 0x530 || (0x1E00...0x1FFF).contains($0.value) } } }
-    let (won, lost) = plainWon ? (b, a) : (a, b), others = won.contains(where: other)
-    let both = adding(lost.filter { $0.sure || others || !other($0) }, to: won, longerWins: false)
+    let both = plainWon ? adding(a, to: b, longerWins: false) : adding(b, to: a, longerWins: false)
     var lines = try await withTiles(both, of: image)
     for (n, text) in try await restoreForeign(lines, in: big).enumerated() { lines[n].text = text }
     return lines
