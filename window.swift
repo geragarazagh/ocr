@@ -176,7 +176,7 @@ private func storedShortcut(_ d: UserDefaults, _ key: String, _ mods: String) ->
         let first = !d.bool(forKey: "launched")
         if first { d.set(true, forKey: "launched") }
         if first || !registered || !CommandLine.arguments.contains("--background") { show() }
-        if !registered { startRecording(); status.stringValue = L("This shortcut can’t be used") }
+        if !registered { startRecording(); refuse(L("This shortcut can’t be used")) }
     }
 
     // MARK: window

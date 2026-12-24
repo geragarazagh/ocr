@@ -149,10 +149,12 @@ private func laid(_ characters: [Character], _ pieces: [PlacedPiece], in cells: 
 private func grid(_ rows: [(ink: [Bool], from: Int, to: Int)], about: CGFloat) -> (cell: CGFloat, origin: CGFloat)? {
     // How much ink stands left of every pixel column, so that a cell is asked in one step.
     let sums = rows.map { r in r.ink.reduce(into: [0]) { $0.append($0.last! + ($1 ? 1 : 0)) } }
-    // Only a border between two cells that both hold a character says anything: one in a gap is free in any font, and a
-    // window's labels and values, a menu or a table of contents passed for code by their gaps (2026-12-24).
-    func free(_ cell: CGFloat, _ origin: CGFloat) -> (share: CGFloat, of: Int) {
-        var free = 0, all = 0
+    // Two counts. `pairs`: borders between two cells that both hold a character. Only they say anything of the font: one in a
+    // gap is free in any, and a window's labels and values, a menu or a table of contents passed for code by their gaps
+    // (2026-12-24). `all`: those in the gaps too, for two or three short lines, which have too few pairs to tell by.
+    typealias Count = (share: CGFloat, of: Int)
+    func free(_ cell: CGFloat, _ origin: CGFloat) -> (pairs: Count, all: Count) {
+        var pairs = (free: 0, of: 0), all = (free: 0, of: 0)
         for (r, sum) in zip(rows, sums) {
             func held(_ from: CGFloat) -> Bool {
                 let a = min(max(Int(from + cell * 0.15), 0), r.ink.count), b = min(max(Int(from + cell * 0.85) + 1, a), r.ink.count)
@@ -162,26 +164,36 @@ private func grid(_ rows: [(ink: [Bool], from: Int, to: Int)], about: CGFloat) -
             while true {
                 let x = Int((origin + k * cell).rounded())
                 if CGFloat(x) > CGFloat(r.to) - cell * 0.3 || x >= r.ink.count { break }
-                if x >= 0, held(origin + (k - 1) * cell), held(origin + k * cell) { all += 1; if !r.ink[x] { free += 1 } }
+                if x >= 0 {
+                    let clear = r.ink[x] ? 0 : 1
+                    all.of += 1; all.free += clear
+                    if held(origin + (k - 1) * cell), held(origin + k * cell) { pairs.of += 1; pairs.free += clear }
+                }
                 k += 1
             }
         }
-        return (all == 0 ? 0 : CGFloat(free) / CGFloat(all), all)
+        func count(_ c: (free: Int, of: Int)) -> Count { (c.of == 0 ? 0 : CGFloat(c.free) / CGFloat(c.of), c.of) }
+        return (count(pairs), count(all))
     }
-    var best: (share: CGFloat, cell: CGFloat, origin: CGFloat) = (0, about, 0)
-    func look(_ cells: StrideThrough<CGFloat>, _ origins: (CGFloat) -> StrideTo<CGFloat>) {
-        for c in cells {
-            for o in origins(c) {
-                let f = free(c, o)
-                if f.of >= 20, f.share > best.share { best = (f.share, c, o) }
+    func best(_ count: (CGFloat, CGFloat) -> Count, least: CGFloat) -> (cell: CGFloat, origin: CGFloat)? {
+        var best: (share: CGFloat, cell: CGFloat, origin: CGFloat) = (0, about, 0)
+        func look(_ cells: StrideThrough<CGFloat>, _ origins: (CGFloat) -> StrideTo<CGFloat>) {
+            for c in cells {
+                for o in origins(c) {
+                    let f = count(c, o)
+                    if f.of >= 20, f.share > best.share { best = (f.share, c, o) }
+                }
             }
         }
+        look(stride(from: about * 0.9, through: about * 1.07, by: 0.04)) { stride(from: 0, to: $0, by: 1) }
+        guard best.share >= least else { return nil }
+        let (c, o) = (best.cell, best.origin)
+        look(stride(from: c - 0.04, through: c + 0.04, by: 0.01)) { _ in stride(from: o - 1, to: o + 1.1, by: 0.25) }
+        // Many places can be equally free: the middle of them, so that a cell's own characters stand in its middle.
+        let as1 = stride(from: best.origin - best.cell / 3, through: best.origin + best.cell / 3, by: 0.25).filter { count(best.cell, $0).share >= best.share - 0.001 }
+        return (best.cell, as1.isEmpty ? best.origin : as1.reduce(0, +) / CGFloat(as1.count))
     }
-    look(stride(from: about * 0.9, through: about * 1.07, by: 0.04)) { stride(from: 0, to: $0, by: 1) }
-    guard best.share >= 0.5 else { return nil }
-    let (c, o) = (best.cell, best.origin)
-    look(stride(from: c - 0.04, through: c + 0.04, by: 0.01)) { _ in stride(from: o - 1, to: o + 1.1, by: 0.25) }
-    // Many places can be equally free: the middle of them, so that a cell's own characters stand in its middle.
-    let as1 = stride(from: best.origin - best.cell / 3, through: best.origin + best.cell / 3, by: 0.25).filter { free(best.cell, $0).share >= best.share - 0.001 }
-    return (best.cell, as1.isEmpty ? best.origin : as1.reduce(0, +) / CGFloat(as1.count))
+    if free(about, 0).pairs.of >= 40 { return best({ free($0, $1).pairs }, least: 0.5) }
+    guard let few = best({ free($0, $1).all }, least: 0.7), free(few.cell, few.origin).pairs.share >= 0.6 else { return nil }
+    return few
 }

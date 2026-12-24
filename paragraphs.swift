@@ -27,10 +27,10 @@ private func isItem(_ s: String) -> Bool {
     s.range(of: #"^([-–—•·▪◦*+✓☐]\s|(\d{1,3}|\p{L})[.)]\s|[・･①-⓿]|[（(]([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[）)]|([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[、．])"#, options: .regularExpression) != nil
 }
 
-/// A dash, an initial or an abbreviation («— и», «А. Пушкин», «г. Москва») can also stand first by chance, in the middle of
+/// A dash, an initial or an abbreviation («— и», «А. Пушкин», «г. Москва», «(12)», «二、三») can also stand first by chance, in the middle of
 /// a sentence: it starts an item only after a finished one, or where the paragraph above is an item itself.
 private func byChance(_ s: String, after a: String, in first: String) -> Bool {
-    s.range(of: #"^([–—]\s+\p{Ll}|\p{L}\.\s)"#, options: .regularExpression) != nil && !isItem(first) && !(a.last.map { ".!?…:;»”\"".contains($0) } ?? true)
+    s.range(of: #"^([–—]\s+\p{Ll}|\p{L}\.\s|[（(]|[\d０-９一二三四五六七八九十]{1,3}[、．])"#, options: .regularExpression) != nil && !isItem(first) && !(a.last.map { ".!?…:;»”\"。！？：；」』".contains($0) } ?? true)
 }
 
 private func isCode(_ s: String) -> Bool {
@@ -55,7 +55,7 @@ private let hyphenBefore: Set<String> = ["то", "либо", "нибудь", "н
 private let dictionary = DispatchQueue(label: "dictionary")
 private func isWord(_ w: String, _ languages: [String]) -> Bool? {
     dictionary.sync {
-        let checker = NSSpellChecker.shared, known = languages.filter(checker.availableLanguages.contains)
+        let checker = NSSpellChecker.shared, known = checker.availableLanguages.filter { l in languages.contains { l == $0 || l.hasPrefix($0 + "_") } }   // pt is pt_BR and pt_PT
         guard !known.isEmpty else { return nil }
         return known.contains { checker.checkSpelling(of: w, startingAt: 0, language: $0, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound }
     }
