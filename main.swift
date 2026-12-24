@@ -680,7 +680,7 @@ actor Engine {
                 break
             }
         }
-        if failure != nil { UserDefaults.standard.set(["system": system, "date": Date()], forKey: key) }
+        if failure != nil, !anew { UserDefaults.standard.set(["system": system, "date": Date()], forKey: key) }
         ready = true
         visionLimit = 20
     }
