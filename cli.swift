@@ -125,7 +125,7 @@ private func runFiles(_ paths: [String], quiet: Bool) -> Never {
         var failed = false
         Task.detached {
             let t0 = Date()
-            let engine = Engine(); await engine.warmUp()
+            let engine = Engine(); await engine.warmUp(anew: true)
             if let f = await engine.failure { print(f, String(format: "%.1fs", Date().timeIntervalSince(t0))); failed = true }
             else { print("ok", String(format: "%.1fs", Date().timeIntervalSince(t0))) }
             sem.signal()
