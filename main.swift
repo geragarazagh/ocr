@@ -415,6 +415,11 @@ func withTiles(_ lines: [Line], of image: CGImage) async throws -> [Line] {
         }
         return try await group.reduce(into: [(Int, [Line])]()) { $0.append($1) }.sorted { $0.0 < $1.0 }.flatMap(\.1)
     }
+    return adding(found, to: lines, longerWins: true)
+}
+
+/// The lines of another reading of the same picture that this one missed, each in its place.
+func adding(_ found: [Line], to lines: [Line], longerWins: Bool) -> [Line] {
     func same(_ a: CGRect, _ b: CGRect) -> Bool {
         let i = a.intersection(b)
         return !i.isNull && i.width * i.height > 0.5 * min(a.width * a.height, b.width * b.height)
@@ -422,11 +427,13 @@ func withTiles(_ lines: [Line], of image: CGImage) async throws -> [Line] {
     var out = lines
     for l in found.sorted(by: { $0.text.count > $1.text.count }) {
         if let n = out.firstIndex(where: { same($0.box, l.box) }) {
-            if l.text.count > out[n].text.count { out[n] = l }
+            if longerWins, l.text.count > out[n].text.count { out[n] = l }
         } else {
             // A new line goes under the nearest line above it in its column.
             let above = out.lastIndex { $0.box.midY > l.box.midY && $0.box.minX < l.box.maxX && l.box.minX < $0.box.maxX }
-            let at = above.map { $0 + 1 } ?? out.firstIndex { $0.box.midY < l.box.midY } ?? out.count
+            // With none above, over the nearest below: the first number of a column of them stood before the whole text.
+            let below = out.firstIndex { $0.box.midY < l.box.midY && $0.box.minX < l.box.maxX && l.box.minX < $0.box.maxX }
+            let at = above.map { $0 + 1 } ?? below ?? out.firstIndex { $0.box.midY < l.box.midY } ?? out.count
             out.insert(l, at: at)
         }
     }
@@ -444,8 +451,11 @@ func recognizeBest(_ image: CGImage) async throws -> [Line] {
     async let plainLines = readRetrying(image)
     let (a, b) = try await (bigLines, plainLines)
     // Whichever pass won, small lines and words in another script are looked for: the boxes are in parts of the picture.
-    let best = b.count > a.count && Double(alnum(b)) > Double(alnum(a)) * 1.15 ? b : a
-    var lines = try await withTiles(best, of: image)
+    let plainWon = b.count > a.count && Double(alnum(b)) > Double(alnum(a)) * 1.15
+    // A short line («s = 0», the «3» of a contents page) is seen in one pass and not in the other: before, it was lost with
+    // the pass that lost, and the text had a hole nobody was told of (2026-12-24).
+    let both = plainWon ? adding(a, to: b, longerWins: false) : adding(b, to: a, longerWins: false)
+    var lines = try await withTiles(both, of: image)
     for (n, text) in try await restoreForeign(lines, in: big).enumerated() { lines[n].text = text }
     return lines
 }
