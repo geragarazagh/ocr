@@ -6,8 +6,8 @@
 // end of the line above. The longest line of a list has no room either, so the block as a whole must also read as
 // prose: long lines, most breaks full, most next lines going on in lower case. In doubt the break stays, as before.
 
-import CoreGraphics
-import Foundation
+import AppKit
+import NaturalLanguage
 
 /// A line and its place in the picture, in pixels from the top left.
 struct PlacedLine {
@@ -22,9 +22,15 @@ private func isSpaceless(_ c: Character) -> Bool {
         || (0xFF00...0xFFEF).contains($0.value) || (0x0E00...0x0EFF).contains($0.value) || (0x1000...0x109F).contains($0.value) || (0x1780...0x17FF).contains($0.value) }
 }
 
-/// «-», «•», «1.», «a)»: the line starts an item, whatever stands above it.
+/// «-», «•», «1.», «a)», «・», «①», «（1）», «1、»: the line starts an item, whatever stands above it.
 private func isItem(_ s: String) -> Bool {
-    s.range(of: #"^([-–—•·▪◦*+✓☐]\s|(\d{1,3}|\p{L})[.)]\s)"#, options: .regularExpression) != nil
+    s.range(of: #"^([-–—•·▪◦*+✓☐]\s|(\d{1,3}|\p{L})[.)]\s|[・･①-⓿]|[（(]([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[）)]|([\d０-９]{1,3}|[一二三四五六七八九十]{1,3})[、．])"#, options: .regularExpression) != nil
+}
+
+/// A dash, an initial or an abbreviation («— и», «А. Пушкин», «г. Москва») can also stand first by chance, in the middle of
+/// a sentence: it starts an item only after a finished one, or where the paragraph above is an item itself.
+private func byChance(_ s: String, after a: String, in first: String) -> Bool {
+    s.range(of: #"^([–—]\s+\p{Ll}|\p{L}\.\s)"#, options: .regularExpression) != nil && !isItem(first) && !(a.last.map { ".!?…:;»”\"".contains($0) } ?? true)
 }
 
 private func isCode(_ s: String) -> Bool {
@@ -38,10 +44,30 @@ private func goesOn(_ s: String) -> Bool {
     return c.isLetter && !c.isUppercase
 }
 
-/// Words that keep their hyphen when a line ends on it; any other hyphen between two small letters at the end of a full
-/// line was put there by the page.
+/// Halves of words that keep their hyphen when a line ends on it («кто-|то», «well-|known»). They are also halves of words a
+/// page has cut («мес-|то», «по-|следний», «ex-|ample»), so the dictionary is asked first (`isWord`). Two words that are none
+/// together keep the hyphen too («long-|term»); any other between two small letters at the end of a full line was the page's.
 private let hyphenAfter: Set<String> = ["well", "self", "non", "half", "ex", "all", "so", "по", "кое", "из", "во", "будь", "казна"]
 private let hyphenBefore: Set<String> = ["то", "либо", "нибудь", "небудь", "ка", "за", "під", "под", "таки", "like", "based", "free", "in", "up", "to", "of", "the"]
+
+/// Is it a word of the text's language, by macOS's own dictionaries? Nil where macOS has none for it.
+/// On one queue: the checker is one for the whole process.
+private let dictionary = DispatchQueue(label: "dictionary")
+private func isWord(_ w: String, _ languages: [String]) -> Bool? {
+    dictionary.sync {
+        let checker = NSSpellChecker.shared, known = languages.filter(checker.availableLanguages.contains)
+        guard !known.isEmpty else { return nil }
+        return known.contains { checker.checkSpelling(of: w, startingAt: 0, language: $0, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound }
+    }
+}
+
+/// A Cyrillic word is looked up as Russian and as Ukrainian: a short text in one passes for the other.
+private func languages(of text: String) -> [String] {
+    if text.contains(where: isCyr) { return ["ru", "uk"] }
+    let r = NLLanguageRecognizer()
+    r.processString(text)
+    return [r.dominantLanguage?.rawValue ?? "en"]
+}
 
 private func joined(_ a: String, _ b: String) -> String {
     guard let last = a.last, let first = b.first else { return a + b }
@@ -51,7 +77,9 @@ private func joined(_ a: String, _ b: String) -> String {
         guard let before = left.last, before.isLetter else { return a + " " + b }   // a dash after a space
         let l = left.reversed().prefix { $0.isLetter }.reversed().map(String.init).joined().lowercased()
         let r = b.prefix { $0.isLetter }.lowercased()
-        let page = before.isLowercase && first.isLowercase && l.count > 1 && r.count > 1 && !hyphenAfter.contains(l) && !hyphenBefore.contains(r)
+        guard before.isLowercase && first.isLowercase && l.count > 1 && r.count > 1 else { return a + b }
+        let of = languages(of: a + " " + b)
+        let page = isWord(l + r, of) == true || !hyphenAfter.contains(l) && !hyphenBefore.contains(r) && !(isWord(l, of) == true && isWord(r, of) == true)
         return (page ? String(left) : a) + b
     }
     return isSpaceless(last) && isSpaceless(first) ? a + b : a + " " + b
@@ -115,7 +143,7 @@ private func breaks(_ lines: [PlacedLine], _ boxes: [CGRect]) -> [Bool] {
     for i in 0..<n {
         let a = boxes[i], b = boxes[i + 1], h = max(a.height, b.height), shift = b.minX - a.minX
         // A new paragraph says so itself: an item's mark, a gap, an indented first line.
-        let said = isItem(texts[i + 1]) || steps[i] > step * 1.35
+        let said = isItem(texts[i + 1]) && !byChance(texts[i + 1], after: texts[i], in: texts[start]) || steps[i] > step * 1.35
             || shift > h * 0.8 && !(i == start && isItem(texts[i]))   // an item's second line hangs under its text
             || shift < -h * 0.8 && !(i == start && !isItem(texts[i]))   // only a first line may stand further in
         if said { start = i + 1; continue }
