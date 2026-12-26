@@ -49,9 +49,11 @@ struct Layout: Sendable, Codable {
     var paragraphs: [CGRect]                   // outside the tables
 }
 
-func layout(of image: CGImage) async -> Layout? {
-    guard #available(macOS 26, *) else { return nil }
-    let limit = visionLimit
+/// False only while its model is made ready at launch (Engine.warmUpOnce).
+nonisolated(unsafe) var documentsReady = true
+
+func layout(of image: CGImage, limit: UInt64 = visionLimit, first: Bool = false) async -> Layout? {
+    guard #available(macOS 26, *), documentsReady || first else { return nil }
     return await withCheckedContinuation { (c: CheckedContinuation<Layout?, Never>) in
         let once = Once()
         Task.detached {

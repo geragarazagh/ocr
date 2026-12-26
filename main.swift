@@ -727,6 +727,10 @@ actor Engine {
         if failure != nil, !anew { UserDefaults.standard.set(["system": system, "date": Date()], forKey: key) }   // nosemgrep (the macOS build and a date in the app's own defaults, nothing private)
         ready = true
         visionLimit = 20
+        // The document reader's model compiles as long as the others the first time: beside, and until it is there a capture
+        // comes without its tables instead of waiting for it.
+        documentsReady = false
+        Task.detached { _ = await layout(of: card("Table 1", points: 24), limit: 300, first: true); documentsReady = true }
     }
 
     /// nil: the person left the selection (Esc).
