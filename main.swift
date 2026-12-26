@@ -461,8 +461,12 @@ func readRetrying(_ image: CGImage) async throws -> [Line] {
     do { return try await read(image) } catch { return try await read(image) }
 }
 
-func recognizeBest(_ image: CGImage) async throws -> [Line] {
+func recognizeBest(_ image: CGImage) async throws -> [Line] { try await reading(image, tables: false).lines }
+
+/// `tables`: also by the document's structure (tables.swift).
+func reading(_ image: CGImage, tables: Bool = true) async throws -> Reading {
     let big = upscaled(image, 1.5)
+    async let found = tables ? await layout(of: image) : nil
     async let bigLines = readRetrying(big)
     async let plainLines = readRetrying(image)
     let (a, b) = try await (bigLines, plainLines)
@@ -472,8 +476,36 @@ func recognizeBest(_ image: CGImage) async throws -> [Line] {
     // the pass that lost, and the text had a hole nobody was told of (2026-12-24).
     let both = plainWon ? adding(a, to: b, longerWins: false) : adding(b, to: a, longerWins: false)
     var lines = try await withTiles(both, of: image)
-    for (n, text) in try await restoreForeign(lines, in: big).enumerated() { lines[n].text = text }
-    return lines
+    let doc = await found, aspect = CGFloat(image.width) / CGFloat(image.height)
+    // Cut at the cells before words in another script are put back: Vision's boxes of words count by its own text. Kept only
+    // when a table or a pair came of it; any other picture's lines stay whole and in their order.
+    var slots: [Slot?]?
+    var pairs = true
+    if let doc {
+        let pieces = split(lines, by: doc, aspect: aspect)
+        func rows() -> [TextRow] { arrange(pieces.map(\.line), pieces.map(\.slot), pieces.map(\.line.text), by: doc, aspect: aspect, pairs: pairs) }
+        // A receipt or a list of settings is made of pairs. A few among many lines are two columns of a page, or a window's
+        // sidebar and its text, that stand level by chance (article-uk-3col, split-pane).
+        let all = rows()
+        pairs = all.filter { $0.kind == .pair }.count * 3 >= all.filter { $0.kind != .cells }.count
+        // Asked last, it reads the whole picture. Digits are of one width in any font, so a table of figures passes for text
+        // set in such a font: the words tell (evenlySet).
+        if rows().contains(where: { $0.piece == nil }), !(evenlySet(placed(lines, in: image)) && inColumns(placed(lines, in: image), ink: { Ink(image) }) != nil) {
+            lines = pieces.map(\.line); slots = pieces.map(\.slot)
+        }
+    }
+    let texts = try await restoreForeign(lines, in: big)
+    let rows = slots.map { arrange(lines, $0, texts.map(clean), by: doc, aspect: aspect, pairs: pairs) }
+    for (n, text) in texts.enumerated() { lines[n].text = text }
+    return Reading(lines: lines, rows: rows)
+}
+
+/// The lines cleaned of Vision's slips, in pixels from the top left.
+func placed(_ lines: [Line], in image: CGImage) -> [PlacedPiece] {
+    let w = CGFloat(image.width), h = CGFloat(image.height)
+    return lines.map { l in
+        PlacedPiece(text: clean(l.text), box: CGRect(x: l.box.minX * w, y: (1 - l.box.maxY) * h, width: l.box.width * w, height: l.box.height * h))
+    }
 }
 
 func barcodes(_ image: CGImage) async -> [String] {
@@ -540,10 +572,22 @@ func clean(_ line: String) -> String {
 // contrast decodes, and its payload used to replace the text).
 func textFor(_ image: CGImage) async throws -> String {
     async let codes = barcodes(image)
-    let lines = try await recognizeBest(image), w = CGFloat(image.width), h = CGFloat(image.height)
-    func place(_ b: CGRect) -> CGRect { CGRect(x: b.minX * w, y: (1 - b.maxY) * h, width: b.width * w, height: b.height * h) }
-    let text = inColumns(lines.map { PlacedPiece(text: clean($0.text), box: place($0.box)) }, ink: { Ink(image) })
-        ?? paragraphs(lines.map { PlacedLine(text: clean($0.text), box: place($0.box)) })
+    let read = try await reading(image), pieces = placed(read.lines, in: image)
+    func joined(_ some: [PlacedPiece]) -> String { paragraphs(some.map { PlacedLine(text: $0.text, box: $0.box) }) }
+    let text: String
+    if let rows = read.rows {
+        // Between the rows of cells the lines are lines as anywhere: a wrapped paragraph is one.
+        var out: [String] = [], run: [PlacedPiece] = []
+        for row in rows {
+            if let n = row.piece { run.append(pieces[n]); continue }
+            if !run.isEmpty { out.append(joined(run)); run = [] }
+            out.append(row.text)
+        }
+        if !run.isEmpty { out.append(joined(run)) }
+        text = out.joined(separator: "\n")
+    } else {
+        text = inColumns(pieces, ink: { Ink(image) }) ?? joined(pieces)
+    }
     let qr = await codes
     if qr.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
     return qr.joined(separator: "\n")
